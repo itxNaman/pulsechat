@@ -1,0 +1,328 @@
+name: Build & Publish Android Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Release versionName (semantic format, e.g. 1.2.0)"
+        required: true
+        type: string
+      release_notes:
+        description: "What changed in this update (shown to users)"
+        required: true
+        type: string
+      update_type:
+        description: "Optional vs Mandatory update"
+        required: true
+        default: "optional"
+        type: choice
+        options:
+          - optional
+          - mandatory
+      minimum_supported_version_code:
+        description: "Minimum versionCode allowed without forcing upgrade"
+        required: false
+        default: "1"
+        type: string
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-and-publish:
+    name: Validate, Sign, Upload & Publish OTA Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out latest project source
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release inputs
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            RAW_TAG="${GITHUB_REF_NAME}"
+            VERSION_NAME="${RAW_TAG#v}"
+            UPDATE_TYPE="optional"
+            MIN_SUPPORTED="1"
+            PREV_TAG="$(git describe --tags --abbrev=0 "${RAW_TAG}^" 2>/dev/null || true)"
+            if [ -n "$PREV_TAG" ]; then
+              NOTES="$(git log --pretty=format:'- %s' "${PREV_TAG}..${RAW_TAG}" | head -n 25)"
+            else
+              NOTES="Release ${RAW_TAG}"
+            fi
+            RELEASE_NOTES="${NOTES:-Release ${RAW_TAG}}"
+          else
+            VERSION_NAME="${{ inputs.version_name }}"
+            RELEASE_NOTES="${{ inputs.release_notes }}"
+            UPDATE_TYPE="${{ inputs.update_type }}"
+            MIN_SUPPORTED="${{ inputs.minimum_supported_version_code }}"
+          fi
+
+          if ! [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9._-]+)?$ ]]; then
+            echo "::error::Invalid version_name '$VERSION_NAME'. Expected format like 1.2.0"
+            exit 1
+          fi
+          if [ -z "${RELEASE_NOTES// /}" ]; then
+            echo "::error::release_notes cannot be empty."
+            exit 1
+          fi
+          if ! [[ "$MIN_SUPPORTED" =~ ^[0-9]+$ ]] || [ "$MIN_SUPPORTED" -lt 1 ]; then
+            echo "::error::minimum_supported_version_code must be a positive integer."
+            exit 1
+          fi
+
+          MANDATORY="false"
+          if [ "$UPDATE_TYPE" = "mandatory" ]; then
+            MANDATORY="true"
+          fi
+
+          PROJECT_ID="${{ secrets.FIREBASE_PROJECT_ID }}"
+          if [ -z "$PROJECT_ID" ]; then
+            PROJECT_ID="gen-lang-client-0555986509"
+          fi
+
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "mandatory=$MANDATORY" >> "$GITHUB_OUTPUT"
+          echo "update_type=$UPDATE_TYPE" >> "$GITHUB_OUTPUT"
+          echo "min_supported=$MIN_SUPPORTED" >> "$GITHUB_OUTPUT"
+          echo "firebase_project_id=$PROJECT_ID" >> "$GITHUB_OUTPUT"
+          {
+            echo "release_notes<<EOF_RELEASE_NOTES"
+            echo "$RELEASE_NOTES"
+            echo "EOF_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify required CI secrets are configured
+        shell: bash
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
+          HAS_WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+          HAS_WIF_SA: ${{ secrets.GCP_SERVICE_ACCOUNT != '' }}
+          HAS_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
+            echo "::error::Missing Android signing secrets. Configure ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD."
+            exit 1
+          fi
+          if [ "$HAS_SA_JSON" != "true" ] && { [ "$HAS_WIF_PROVIDER" != "true" ] || [ "$HAS_WIF_SA" != "true" ]; }; then
+            echo "::error::Missing Firebase authentication secrets. Configure GCP_WORKLOAD_IDENTITY_PROVIDER + GCP_SERVICE_ACCOUNT (recommended) or FIREBASE_SERVICE_ACCOUNT."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Build-Tools 35 for apksigner & aapt2
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: ".github/scripts/package.json"
+
+      - name: Install CI release publisher dependencies
+        run: npm --prefix .github/scripts install --no-audit --no-fund
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation (preferred)
+        if: secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && secrets.GCP_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Authenticate via Service Account secret (fallback)
+        if: (secrets.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || secrets.GCP_SERVICE_ACCOUNT == '') && secrets.FIREBASE_SERVICE_ACCOUNT != ''
+        shell: bash
+        env:
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          SA_PATH="$RUNNER_TEMP/firebase-sa.json"
+          printf '%s' "$SA_JSON" > "$SA_PATH"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$SA_PATH" >> "$GITHUB_ENV"
+
+      - name: Check previous published versionCode in Firestore
+        id: version_check
+        env:
+          FIREBASE_PROJECT_ID: ${{ steps.meta.outputs.firebase_project_id }}
+        run: |
+          node .github/scripts/publish_release.mjs \
+            --mode check-version \
+            --project-id "$FIREBASE_PROJECT_ID"
+
+      - name: Run unit tests & validation before release build
+        env:
+          JAVA_TOOL_OPTIONS: "-Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2 -Drobolectric.dependency.repo.id=gcs-mirror"
+        run: |
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.OtaValidationTest" \
+            --tests "com.example.ExampleRobolectricTest" \
+            --tests "com.example.ExampleUnitTest" \
+            --no-daemon
+
+      - name: Prepare ephemeral signing keystore in runner temp
+        id: keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SRC_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_FILE="$RUNNER_TEMP/ci-release-signing.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > "$KS_FILE"
+
+          if ! keytool -list -keystore "$KS_FILE" -storepass "$STORE_PASS" -alias "$SRC_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Key alias '$SRC_ALIAS' not found or KEYSTORE_PASSWORD invalid."
+            exit 1
+          fi
+
+          # Preserve the exact original private key & certificate while matching Gradle's expected 'upload' alias in CI temp copy.
+          if [ "$SRC_ALIAS" != "upload" ]; then
+            keytool -changealias \
+              -keystore "$KS_FILE" \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -alias "$SRC_ALIAS" \
+              -destalias "upload"
+          fi
+
+          echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle :app:assembleRelease \
+            -PappVersionCode="${{ steps.version_check.outputs.next_version_code }}" \
+            -PappVersionName="${{ steps.meta.outputs.version_name }}" \
+            --no-daemon
+
+      - name: Verify APK signature, packageName, monotonic versionCode, size & SHA-256
+        id: apk_verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected release APK not found at $APK_PATH"
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
+
+          BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH")"
+          PKG_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)"
+          VER_CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)"
+          VER_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)"
+
+          if [ "$PKG_NAME" != "com.aistudio.pulsechat.kvyq" ]; then
+            echo "::error::Package name mismatch: expected com.aistudio.pulsechat.kvyq, got '$PKG_NAME'"
+            exit 1
+          fi
+          PREV_CODE="${{ steps.version_check.outputs.prev_version_code }}"
+          EXPECTED_CODE="${{ steps.version_check.outputs.next_version_code }}"
+          if [ "$VER_CODE" != "$EXPECTED_CODE" ] || [ "$VER_CODE" -le "$PREV_CODE" ]; then
+            echo "::error::Invalid versionCode '$VER_CODE' (expected $EXPECTED_CODE > prev $PREV_CODE)."
+            exit 1
+          fi
+          if [ "$VER_NAME" != "${{ steps.meta.outputs.version_name }}" ]; then
+            echo "::error::versionName mismatch: expected ${{ steps.meta.outputs.version_name }}, got '$VER_NAME'"
+            exit 1
+          fi
+
+          APK_SIZE="$(stat -c%s "$APK_PATH")"
+          APK_SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          RELEASE_APK="app-v${VER_NAME}.apk"
+          cp "$APK_PATH" "$RUNNER_TEMP/$RELEASE_APK"
+
+          echo "apk_path=$RUNNER_TEMP/$RELEASE_APK" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=$RELEASE_APK" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK to Firebase Storage, publish Firestore metadata & trigger FCM notification
+        env:
+          FIREBASE_PROJECT_ID: ${{ steps.meta.outputs.firebase_project_id }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+        run: |
+          node .github/scripts/publish_release.mjs \
+            --mode publish \
+            --project-id "$FIREBASE_PROJECT_ID" \
+            --apk-path "${{ steps.apk_verify.outputs.apk_path }}" \
+            --version-code "${{ steps.version_check.outputs.next_version_code }}" \
+            --version-name "${{ steps.meta.outputs.version_name }}" \
+            --release-notes "$RELEASE_NOTES" \
+            --mandatory "${{ steps.meta.outputs.mandatory }}" \
+            --min-supported-version-code "${{ steps.meta.outputs.min_supported }}" \
+            --sha256 "${{ steps.apk_verify.outputs.apk_sha256 }}" \
+            --workflow-url "${{ github.server_url }}/${{ github.repository }}/actions/workflows/publish-android-update.yml"
+
+      - name: Upload signed APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsechat-v${{ steps.meta.outputs.version_name }}-c${{ steps.version_check.outputs.next_version_code }}
+          path: ${{ steps.apk_verify.outputs.apk_path }}
+          retention-days: 30
+
+      - name: Create GitHub Release when triggered by version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "PulseChat v${{ steps.meta.outputs.version_name }} (build ${{ steps.version_check.outputs.next_version_code }})"
+          body: "${{ steps.meta.outputs.release_notes }}"
+          files: "${{ steps.apk_verify.outputs.apk_path }}"
+
+      - name: Write release summary
+        shell: bash
+        run: |
+          {
+            echo "## PulseChat Android Release Published"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Package ID | \`com.aistudio.pulsechat.kvyq\` |"
+            echo "| Version Name | \`${{ steps.meta.outputs.version_name }}\` |"
+            echo "| Version Code | \`${{ steps.version_check.outputs.next_version_code }}\` |"
+            echo "| Update Type | \`${{ steps.meta.outputs.update_type }}\` |"
+            echo "| Storage Path | \`releases/${{ steps.apk_verify.outputs.apk_filename }}\` |"
+            echo "| APK Size | \`${{ steps.apk_verify.outputs.apk_size }} bytes\` |"
+            echo "| SHA-256 | \`${{ steps.apk_verify.outputs.apk_sha256 }}\` |"
+            echo "| FCM Notification | Triggered via \`onReleasePublished\` Cloud Function |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary credentials and keystore
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/ci-release-signing.jks" "$RUNNER_TEMP/firebase-sa.json"

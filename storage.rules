@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny catch-all
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Signed OTA releases uploaded by CI/Admin SDK only; authenticated app users can download
+    match /releases/{apkFile} {
+      allow read: if request.auth != null &&
+                     apkFile.matches('^app-v[a-zA-Z0-9._-]+\\.apk$');
+      allow write: if false;
+    }
+  }
+}

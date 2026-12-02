@@ -1,0 +1,200 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import process from "node:process";
+import { cert, initializeApp } from "firebase-admin/app";
+import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
+
+const DEFAULT_DATABASE_ID =
+  "ai-studio-android-connectr-e9a6dc18-6a5f-4f42-8961-409b604de1e3";
+
+function parseArgs(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token.startsWith("--")) {
+      const [rawKey, inlineVal] = token.slice(2).split("=", 2);
+      if (inlineVal !== undefined) {
+        args[rawKey] = inlineVal;
+      } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+        args[rawKey] = argv[++i];
+      } else {
+        args[rawKey] = "true";
+      }
+    }
+  }
+  return args;
+}
+
+function initFirebase(projectId, storageBucket) {
+  const serviceAccountPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (serviceAccountPath && fs.existsSync(serviceAccountPath)) {
+    const raw = JSON.parse(fs.readFileSync(serviceAccountPath, "utf8"));
+    return initializeApp({
+      credential: cert(raw),
+      projectId,
+      storageBucket,
+    });
+  }
+  // Uses Application Default Credentials (Workload Identity Federation in GitHub Actions)
+  return initializeApp({
+    projectId,
+    storageBucket,
+  });
+}
+
+function computeFileSha256(filePath) {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+function appendGithubOutput(key, value) {
+  const outPath = process.env.GITHUB_OUTPUT;
+  if (outPath) {
+    fs.appendFileSync(outPath, `${key}=${value}\n`, "utf8");
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const mode = args.mode;
+  const projectId = args["project-id"] || process.env.FIREBASE_PROJECT_ID || "gen-lang-client-0555986509";
+  const databaseId = args["database-id"] || DEFAULT_DATABASE_ID;
+  const storageBucket = args["storage-bucket"] || `${projectId}.firebasestorage.app`;
+
+  initFirebase(projectId, storageBucket);
+  const db = getFirestore(databaseId);
+  const latestRef = db.collection("app_config").doc("latest_release");
+
+  if (mode === "check-version") {
+    const snap = await latestRef.get();
+    const prevVersionCode = snap.exists ? Number(snap.get("versionCode") || 0) : 0;
+    const prevVersionName = snap.exists ? String(snap.get("versionName") || "") : "";
+    const nextVersionCode = prevVersionCode >= 1 ? prevVersionCode + 1 : 2;
+
+    console.log(
+      `Previous published version: ${prevVersionName || "none"} (versionCode=${prevVersionCode})`
+    );
+    console.log(`Computed next monotonic versionCode=${nextVersionCode}`);
+
+    appendGithubOutput("prev_version_code", String(prevVersionCode));
+    appendGithubOutput("next_version_code", String(nextVersionCode));
+    return;
+  }
+
+  if (mode === "publish") {
+    const apkPath = args["apk-path"];
+    const versionCode = Number(args["version-code"]);
+    const versionName = String(args["version-name"] || "").trim();
+    const releaseNotes = String(args["release-notes"] || "").trim();
+    const mandatory = args.mandatory === "true";
+    const minSupported = Math.max(1, Number(args["min-supported-version-code"] || 1));
+    const expectedSha256 = String(args.sha256 || "").trim().toLowerCase();
+    const workflowUrl = String(args["workflow-url"] || "").trim();
+
+    if (!apkPath || !fs.existsSync(apkPath)) {
+      throw new Error(`Signed APK not found at: ${apkPath}`);
+    }
+    if (!Number.isInteger(versionCode) || versionCode < 2) {
+      throw new Error(`Invalid monotonic versionCode: ${versionCode}`);
+    }
+    if (!versionName) {
+      throw new Error("version-name is required.");
+    }
+
+    const stat = fs.statSync(apkPath);
+    const actualSha256 = computeFileSha256(apkPath);
+    if (expectedSha256 && actualSha256 !== expectedSha256) {
+      throw new Error(`SHA-256 mismatch before upload: expected=${expectedSha256}, actual=${actualSha256}`);
+    }
+
+    const storagePath = `releases/app-v${versionName}.apk`;
+    const bucket = getStorage().bucket(storageBucket);
+
+    console.log(`Uploading signed APK (${stat.size} bytes) to gs://${storageBucket}/${storagePath}...`);
+    await bucket.upload(apkPath, {
+      destination: storagePath,
+      resumable: false,
+      metadata: {
+        contentType: "application/vnd.android.package-archive",
+        cacheControl: "private, max-age=0, no-transform",
+        metadata: {
+          versionCode: String(versionCode),
+          versionName,
+          sha256: actualSha256,
+          mandatory: String(mandatory),
+        },
+      },
+    });
+
+    // Verify upload completion and exact byte size in Firebase Storage.
+    const remoteFile = bucket.file(storagePath);
+    const [exists] = await remoteFile.exists();
+    if (!exists) {
+      throw new Error(`Upload verification failed: ${storagePath} does not exist in Firebase Storage.`);
+    }
+    const [remoteMeta] = await remoteFile.getMetadata();
+    const remoteSize = Number(remoteMeta.size || 0);
+    if (remoteSize !== stat.size) {
+      throw new Error(
+        `Upload verification failed: remote size (${remoteSize}) != local APK size (${stat.size}).`
+      );
+    }
+    console.log(`Verified Firebase Storage object gs://${storageBucket}/${storagePath} (${remoteSize} bytes).`);
+
+    const buildTimestamp = new Date().toISOString();
+    const releasePayload = {
+      versionCode,
+      versionName,
+      releaseNotes: releaseNotes || `PulseChat update v${versionName}`,
+      storagePath,
+      apkSize: stat.size,
+      sha256: actualSha256,
+      mandatory,
+      minimumSupportedVersionCode: minSupported,
+      releaseStatus: "published",
+      workflowUrl,
+      lastBuildResult: "success",
+      lastBuildAt: buildTimestamp,
+      publishedAt: FieldValue.serverTimestamp(),
+    };
+
+    // Transactional write guarantees monotonic versionCode enforcement.
+    await db.runTransaction(async (tx) => {
+      const currentSnap = await tx.get(latestRef);
+      const currentVersionCode = currentSnap.exists
+        ? Number(currentSnap.get("versionCode") || 0)
+        : 0;
+      if (versionCode <= currentVersionCode) {
+        throw new Error(
+          `Refusing to publish non-increasing versionCode ${versionCode} (current=${currentVersionCode}).`
+        );
+      }
+      const historyRef = latestRef.collection("history").doc(`v_${versionCode}`);
+      tx.set(latestRef, releasePayload, { merge: false });
+      tx.set(historyRef, releasePayload, { merge: false });
+    });
+
+    console.log(
+      `Successfully published v${versionName} (versionCode=${versionCode}) to Firestore (${databaseId}).`
+    );
+    return;
+  }
+
+  throw new Error(`Unsupported --mode: ${mode}`);
+}
+
+main().catch((err) => {
+  console.error("Release publisher failed:", err);
+  process.exit(1);
+});

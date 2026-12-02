@@ -1,0 +1,331 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile with presence, bio, avatar, and username.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "username": { "type": "string", "description": "Unique username in lowercase" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "bio": { "type": "string", "description": "User bio/about" },
+        "avatarUrl": { "type": "string", "description": "Avatar URL or preset identifier" },
+        "status": { "type": "string", "enum": ["online", "offline", "away"], "description": "Online presence status" },
+        "lastSeen": { "type": "string", "format": "date-time", "description": "Timestamp when user was last active" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Account registration timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Profile update timestamp" }
+      },
+      "required": ["userId", "username", "displayName", "createdAt"]
+    },
+    "UsernameEntry": {
+      "title": "UsernameEntry",
+      "description": "Unique registry entry mapping a unique username to a user ID.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "description": "Lowercase unique username" },
+        "userId": { "type": "string", "description": "Owner user ID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Claim timestamp" }
+      },
+      "required": ["username", "userId", "createdAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Pending, accepted, or rejected friend request.",
+      "type": "object",
+      "properties": {
+        "fromUserId": { "type": "string", "description": "Sender user ID" },
+        "fromUsername": { "type": "string", "description": "Sender username" },
+        "fromDisplayName": { "type": "string", "description": "Sender display name" },
+        "fromAvatarUrl": { "type": "string", "description": "Sender avatar" },
+        "toUserId": { "type": "string", "description": "Recipient user ID" },
+        "toUsername": { "type": "string", "description": "Recipient username" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected"], "description": "Status of the friend request" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Update timestamp" }
+      },
+      "required": ["fromUserId", "fromUsername", "toUserId", "status", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct message or group conversation metadata.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["direct", "group"], "description": "Type of conversation" },
+        "participants": { "type": "array", "description": "List of participant user IDs" },
+        "participantNames": { "type": "object", "description": "Map of userId to display name" },
+        "participantAvatars": { "type": "object", "description": "Map of userId to avatar" },
+        "title": { "type": "string", "description": "Group title or direct chat placeholder" },
+        "groupAvatarUrl": { "type": "string", "description": "Group icon URL" },
+        "adminIds": { "type": "array", "description": "List of group admin user IDs" },
+        "lastMessage": { "type": "string", "description": "Snippet of last message" },
+        "lastMessageSenderId": { "type": "string", "description": "Sender of last message" },
+        "lastMessageTimestamp": { "type": "string", "format": "date-time", "description": "Last message timestamp" },
+        "typingUsers": { "type": "array", "description": "List of user IDs currently typing" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last activity timestamp" }
+      },
+      "required": ["type", "participants", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message within a conversation supporting text, media, reactions, replies, and soft-delete.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "description": "Parent conversation ID" },
+        "senderId": { "type": "string", "description": "User ID of message author" },
+        "senderName": { "type": "string", "description": "Display name of author" },
+        "senderAvatarUrl": { "type": "string", "description": "Author avatar" },
+        "text": { "type": "string", "description": "Message text content" },
+        "mediaType": { "type": "string", "enum": ["none", "image", "file", "audio"], "description": "Type of attached media" },
+        "mediaUrl": { "type": "string", "description": "URL or storage reference to media" },
+        "mediaName": { "type": "string", "description": "Filename of attached media" },
+        "mediaSize": { "type": "integer", "description": "Bytes size of media" },
+        "replyToMessageId": { "type": "string", "description": "Target message ID if this is a reply" },
+        "replyToText": { "type": "string", "description": "Quoted text preview" },
+        "replyToSenderName": { "type": "string", "description": "Quoted author name" },
+        "status": { "type": "string", "enum": ["sent", "delivered", "read"], "description": "Delivery status" },
+        "readBy": { "type": "array", "description": "List of user IDs who read the message" },
+        "reactions": { "type": "object", "description": "Map of user IDs to emoji reactions" },
+        "isDeletedForEveryone": { "type": "boolean", "description": "True if recalled/deleted for everyone" },
+        "deletedForUserIds": { "type": "array", "description": "List of user IDs who deleted locally" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Message send timestamp" }
+      },
+      "required": ["conversationId", "senderId", "senderName", "text", "mediaType", "status", "createdAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Record of a user blocking another user.",
+      "type": "object",
+      "properties": {
+        "blockerId": { "type": "string", "description": "User who initiated the block" },
+        "blockedUserId": { "type": "string", "description": "User who is blocked" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Block timestamp" }
+      },
+      "required": ["blockerId", "blockedUserId", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time voice/video call signaling state between two users.",
+      "type": "object",
+      "properties": {
+        "callerId": { "type": "string", "description": "Caller user ID" },
+        "callerName": { "type": "string", "description": "Caller display name" },
+        "callerAvatar": { "type": "string", "description": "Caller avatar" },
+        "calleeId": { "type": "string", "description": "Callee user ID" },
+        "calleeName": { "type": "string", "description": "Callee display name" },
+        "calleeAvatar": { "type": "string", "description": "Callee avatar" },
+        "conversationId": { "type": "string", "description": "Associated conversation ID" },
+        "callType": { "type": "string", "enum": ["audio", "video"], "description": "Type of call" },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "rejected", "ended", "missed"], "description": "Current call state" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Call start timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Call state update timestamp" }
+      },
+      "required": ["callerId", "calleeId", "callType", "status", "createdAt"]
+    },
+    "AudioChunk": {
+      "title": "AudioChunk",
+      "description": "Real-time compressed audio packet streamed during an active call.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "Sender user ID" },
+        "seq": { "type": "integer", "description": "Monotonic sequence number" },
+        "payload": { "type": "string", "description": "Base64 encoded G.711 u-law audio frame" },
+        "memberUids": { "type": "array", "description": "Caller and callee user IDs" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Packet timestamp" }
+      },
+      "required": ["senderId", "seq", "payload", "memberUids", "createdAt"]
+    },
+    "StudyStatus": {
+      "title": "StudyStatus",
+      "description": "Real-time study/activity presence and daily totals shared with friends.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner user ID" },
+        "displayName": { "type": "string", "description": "Owner display name" },
+        "username": { "type": "string", "description": "Owner username" },
+        "avatarUrl": { "type": "string", "description": "Owner avatar preset" },
+        "studying": { "type": "boolean", "description": "True when a study/activity timer is actively running" },
+        "currentSubject": { "type": "string", "description": "Active subject, fitness, or project name" },
+        "currentCategory": { "type": "string", "enum": ["study", "fitness", "project"], "description": "Active activity category" },
+        "currentNote": { "type": "string", "description": "Current session note or goal" },
+        "sessionStartedAtMs": { "type": "integer", "description": "Effective epoch ms start for elapsed timer calculation" },
+        "todayStudySeconds": { "type": "integer", "description": "Total seconds studied today" },
+        "todayActivitySeconds": { "type": "integer", "description": "Total seconds of fitness/project activities today" },
+        "todayDateKey": { "type": "string", "description": "Local YYYY-MM-DD key" },
+        "sharedWith": { "type": "array", "description": "Owner and friend UIDs allowed to view status" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last status update timestamp" }
+      },
+      "required": ["userId", "studying", "todayDateKey", "sharedWith", "updatedAt"]
+    },
+    "StudySubject": {
+      "title": "StudySubject",
+      "description": "User-defined study subject, fitness routine, or project item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner user ID" },
+        "name": { "type": "string", "description": "Subject or activity name" },
+        "category": { "type": "string", "enum": ["study", "fitness", "project"], "description": "Category" },
+        "colorKey": { "type": "string", "description": "Color preset key" },
+        "dailyGoalMinutes": { "type": "integer", "description": "Optional daily target minutes" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+      },
+      "required": ["userId", "name", "category", "createdAt"]
+    },
+    "StudyLog": {
+      "title": "StudyLog",
+      "description": "Completed study, fitness, or project session log entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner user ID" },
+        "subjectName": { "type": "string", "description": "Subject or activity name" },
+        "category": { "type": "string", "enum": ["study", "fitness", "project"], "description": "Category" },
+        "note": { "type": "string", "description": "What was studied or accomplished" },
+        "durationSeconds": { "type": "integer", "description": "Session duration in seconds" },
+        "dateKey": { "type": "string", "description": "Local YYYY-MM-DD key" },
+        "sharedWith": { "type": "array", "description": "Owner and friend UIDs allowed to view log" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Log creation timestamp" }
+      },
+      "required": ["userId", "subjectName", "category", "durationSeconds", "dateKey", "sharedWith", "createdAt"]
+    },
+    "PhoneDirectoryEntry": {
+      "title": "PhoneDirectoryEntry",
+      "description": "Hashed phone index entry mapping a SHA-256 normalized phone hash to a user ID for privacy-preserving contact matching.",
+      "type": "object",
+      "properties": {
+        "phoneHash": { "type": "string", "description": "SHA-256 hash key of normalized phone number" },
+        "userId": { "type": "string", "description": "Owner user ID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Registration timestamp" }
+      },
+      "required": ["phoneHash", "userId", "createdAt"]
+    },
+    "PrivatePhoneConfig": {
+      "title": "PrivatePhoneConfig",
+      "description": "Owner-only private phone number and registered hash list.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner user ID" },
+        "phoneNumber": { "type": "string", "description": "Owner phone number" },
+        "hashes": { "type": "array", "description": "Registered phoneHash document IDs" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Update timestamp" }
+      },
+      "required": ["userId", "hashes", "updatedAt"]
+    },
+    "AppReleaseInfo": {
+      "title": "AppReleaseInfo",
+      "description": "Published OTA Android APK release metadata.",
+      "type": "object",
+      "properties": {
+        "versionCode": { "type": "integer", "description": "Monotonically increasing Android versionCode" },
+        "versionName": { "type": "string", "description": "Human-readable version name" },
+        "releaseNotes": { "type": "string", "description": "Release changelog shown in update prompt" },
+        "storagePath": { "type": "string", "description": "Firebase Storage object path under releases/" },
+        "apkSize": { "type": "integer", "description": "APK size in bytes" },
+        "sha256": { "type": "string", "description": "Lowercase 64-char SHA-256 hex digest" },
+        "mandatory": { "type": "boolean", "description": "Whether the update blocks dismissal" },
+        "publishedAt": { "type": "string", "format": "date-time", "description": "Publish timestamp" },
+        "minimumSupportedVersionCode": { "type": "integer", "description": "Minimum versionCode allowed without forced upgrade" },
+        "releaseStatus": { "type": "string", "enum": ["published", "rolled_back", "disabled"], "description": "Publication state" },
+        "workflowUrl": { "type": "string", "description": "GitHub Actions workflow URL" },
+        "lastBuildResult": { "type": "string", "description": "Latest CI run outcome" },
+        "lastBuildAt": { "type": "string", "description": "ISO timestamp of latest CI build" }
+      },
+      "required": ["versionCode", "versionName", "releaseNotes", "storagePath", "apkSize", "sha256", "mandatory", "minimumSupportedVersionCode", "releaseStatus"]
+    },
+    "ReleaseAdminConfig": {
+      "title": "ReleaseAdminConfig",
+      "description": "Administrator allowlist and GitHub Actions workflow coordinates.",
+      "type": "object",
+      "properties": {
+        "adminEmails": { "type": "array", "description": "Authorised administrator emails" },
+        "adminUids": { "type": "array", "description": "Authorised administrator UIDs" },
+        "githubOwner": { "type": "string", "description": "GitHub repository owner/org" },
+        "githubRepo": { "type": "string", "description": "GitHub repository name" },
+        "workflowFile": { "type": "string", "description": "Workflow filename" }
+      }
+    },
+    "AppInstallation": {
+      "title": "AppInstallation",
+      "description": "Registered Android app installation record for OTA delivery and FCM token management.",
+      "type": "object",
+      "properties": {
+        "installationId": { "type": "string", "description": "Unique app-scoped installation UUID" },
+        "fcmToken": { "type": "string", "description": "Current Firebase Cloud Messaging registration token" },
+        "currentVersionCode": { "type": "integer", "description": "Currently installed Android versionCode" },
+        "devicePlatform": { "type": "string", "enum": ["android"], "description": "Device platform identifier" },
+        "lastSeen": { "type": "string", "format": "date-time", "description": "Last check-in timestamp" },
+        "notificationEnabled": { "type": "boolean", "description": "Whether OS notifications are permitted" }
+      },
+      "required": ["installationId", "currentVersionCode", "devicePlatform", "lastSeen", "notificationEnabled"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile records accessible by owner and readable by signed-in users via exact lookup"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivatePhoneConfig" },
+      "description": "Owner-only private contact discovery configuration"
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameEntry" },
+      "description": "Unique username registry for exact handle lookup only (listing disabled)"
+    },
+    "/phoneDirectory/{phoneHash}": {
+      "schema": { "$ref": "#/entities/PhoneDirectoryEntry" },
+      "description": "Privacy-safe hashed phone lookup index (exact get only, listing disabled)"
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend request invitations between users"
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct and group conversation metadata restricted to participants"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside conversations restricted to conversation participants"
+    },
+    "/blockedUsers/{blockId}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Blocked user relationships owned by blocker"
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Active and recent call signaling sessions between caller and callee"
+    },
+    "/calls/{callId}/audioChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AudioChunk" },
+      "description": "Real-time call audio packets restricted to call participants"
+    },
+    "/studyStatuses/{userId}": {
+      "schema": { "$ref": "#/entities/StudyStatus" },
+      "description": "Live study/activity presence and daily totals shared with accepted friends"
+    },
+    "/users/{userId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/StudySubject" },
+      "description": "Owner-managed custom subjects, fitness activities, and projects"
+    },
+    "/users/{userId}/studyLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StudyLog" },
+      "description": "Daily completed study, fitness, and project logs shared with friends"
+    },
+    "/app_config/latest_release": {
+      "schema": { "$ref": "#/entities/AppReleaseInfo" },
+      "description": "Active OTA release pointer readable by authenticated app users and writable only by administrators"
+    },
+    "/app_config/latest_release/history/{releaseId}": {
+      "schema": { "$ref": "#/entities/AppReleaseInfo" },
+      "description": "Archived previous OTA release metadata for administrator rollback"
+    },
+    "/app_config/admin": {
+      "schema": { "$ref": "#/entities/ReleaseAdminConfig" },
+      "description": "Release administrator allowlist and GitHub Actions repository coordinates"
+    },
+    "/app_installations/{installationId}": {
+      "schema": { "$ref": "#/entities/AppInstallation" },
+      "description": "Privacy-minimized device installation & FCM token registry for update notifications"
+    }
+  }
+}
