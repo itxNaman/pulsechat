@@ -81,6 +81,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthMissingActivityForRecaptchaException
 import com.google.firebase.auth.GoogleAuthProvider
@@ -205,24 +206,26 @@ fun AuthScreen(
             override fun onVerificationFailed(e: FirebaseException) {
                 isPhoneLoading = false
                 phoneStatusInfo = null
+                val code = (e as? FirebaseAuthException)?.errorCode.orEmpty()
                 val msg = e.localizedMessage.orEmpty()
-                errorMessage = when (e) {
-                    is FirebaseAuthInvalidCredentialsException ->
+                Log.e("AuthScreen", "Phone verification failed [code=$code]: $msg", e)
+                errorMessage = when {
+                    e is FirebaseAuthInvalidCredentialsException ->
                         "Invalid phone number or verification format. Check your country code & digits."
-                    is FirebaseTooManyRequestsException ->
-                        "SMS quota temporarily exceeded or too many attempts. Try again later or use Google Sign-In."
-                    is FirebaseAuthMissingActivityForRecaptchaException ->
+                    e is FirebaseTooManyRequestsException ->
+                        "SMS quota exceeded or too many attempts. Try again later or use Sign in with Google."
+                    e is FirebaseAuthMissingActivityForRecaptchaException ->
                         "reCAPTCHA check requires a visible Activity window. Please try again."
-                    else -> if (
-                        msg.contains("operation is not allowed", ignoreCase = true) ||
-                        msg.contains("provider", ignoreCase = true) ||
-                        msg.contains("disabled", ignoreCase = true)
-                    ) {
-                        "Phone OTP is not enabled in Firebase Console (Authentication -> Sign-in method -> Phone)."
-                    } else if (msg.contains("app identifier", ignoreCase = true) || msg.contains("SHA", ignoreCase = true)) {
-                        "Phone Auth requires the app SHA-1/SHA-256 fingerprint registered in Firebase Console."
-                    } else {
-                        msg.ifBlank { "Phone verification failed. Check the number and try again." }
+                    msg.contains("BILLING_NOT_ENABLED", ignoreCase = true) ->
+                        "Real SMS OTP requires a Firebase Blaze billing plan. Sign in free with Google, or add a test phone number in Firebase Console."
+                    msg.contains("SMS_NOT_ALLOWED", ignoreCase = true) ||
+                        msg.contains("region", ignoreCase = true) ->
+                        "SMS OTP for this country is disabled in Firebase Console (Authentication -> Settings -> SMS region policy). ($msg)"
+                    code == "ERROR_OPERATION_NOT_ALLOWED" ||
+                        msg.contains("operation is not allowed", ignoreCase = true) ->
+                        "Firebase blocked Phone OTP (${code.ifBlank { "OPERATION_NOT_ALLOWED" }}): ${msg.ifBlank { "SMS may require Blaze billing or SMS region approval." }} Use Sign in with Google instead."
+                    else -> msg.ifBlank {
+                        "Phone verification failed. Please check your connection or use Sign in with Google."
                     }
                 }
             }
