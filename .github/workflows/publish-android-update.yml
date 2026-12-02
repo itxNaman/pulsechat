@@ -110,6 +110,7 @@ jobs:
           HAS_WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
           HAS_WIF_SA: ${{ secrets.GCP_SERVICE_ACCOUNT != '' }}
           HAS_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+          HAS_GOOGLE_SERVICES: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
         run: |
           set -euo pipefail
           if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
@@ -118,6 +119,14 @@ jobs:
           fi
           if [ "$HAS_SA_JSON" != "true" ] && { [ "$HAS_WIF_PROVIDER" != "true" ] || [ "$HAS_WIF_SA" != "true" ]; }; then
             echo "::error::Missing Firebase authentication secrets. Configure GCP_WORKLOAD_IDENTITY_PROVIDER + GCP_SERVICE_ACCOUNT (recommended) or FIREBASE_SERVICE_ACCOUNT."
+            exit 1
+          fi
+          if [ -f "app/google-services.json" ]; then
+            echo "restore_google_services=false" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_GOOGLE_SERVICES" = "true" ]; then
+            echo "restore_google_services=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::app/google-services.json is missing from the repo. Add the GOOGLE_SERVICES_JSON GitHub Actions secret."
             exit 1
           fi
           if [ "$HAS_WIF_PROVIDER" = "true" ] && [ "$HAS_WIF_SA" = "true" ]; then
@@ -196,6 +205,15 @@ jobs:
           node .github/scripts/publish_release.mjs \
             --mode check-version \
             --project-id "$FIREBASE_PROJECT_ID"
+
+      - name: Restore app/google-services.json from CI secret
+        if: steps.secrets_check.outputs.restore_google_services == 'true'
+        shell: bash
+        env:
+          GOOGLE_SERVICES_CONTENT: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GOOGLE_SERVICES_CONTENT" > app/google-services.json
 
       - name: Run unit tests & validation before release build
         env:
@@ -349,3 +367,6 @@ jobs:
         shell: bash
         run: |
           rm -f "$RUNNER_TEMP/ci-release-signing.jks" "$RUNNER_TEMP/firebase-sa.json"
+          if [ "${{ steps.secrets_check.outputs.restore_google_services }}" = "true" ]; then
+            rm -f app/google-services.json
+          fi
