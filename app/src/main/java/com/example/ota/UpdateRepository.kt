@@ -21,15 +21,22 @@ import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class UpdateRepository(
     private val context: Context,
@@ -37,7 +44,13 @@ class UpdateRepository(
         context.applicationContext.getString(R.string.firestore_database_id)
     ),
     private val storage: FirebaseStorage = FirebaseStorage.getInstance(),
-    private val functions: FirebaseFunctions = FirebaseFunctions.getInstance()
+    private val functions: FirebaseFunctions = FirebaseFunctions.getInstance(),
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
 ) {
     private val appContext = context.applicationContext
     private val auth = Firebase.auth
@@ -308,6 +321,7 @@ class UpdateRepository(
                     "versionName" to targetRelease.versionName,
                     "releaseNotes" to targetRelease.releaseNotes,
                     "storagePath" to targetRelease.storagePath,
+                    "downloadUrl" to targetRelease.downloadUrl,
                     "apkSize" to targetRelease.apkSize,
                     "sha256" to targetRelease.sha256,
                     "mandatory" to targetRelease.mandatory,
@@ -335,8 +349,9 @@ class UpdateRepository(
     ): Result<File> {
         return try {
             requireSignedInUid()
-            if (release.storagePath.isBlank()) {
-                return Result.failure(IllegalArgumentException("Release storagePath is missing."))
+            val hasDownloadUrl = release.downloadUrl.trim().startsWith("https://")
+            if (!hasDownloadUrl && release.storagePath.isBlank()) {
+                return Result.failure(IllegalArgumentException("Release APK location is missing."))
             }
 
             val dir = ApkUpdateManager.otaDirectory(appContext)
@@ -356,14 +371,23 @@ class UpdateRepository(
                 partFile.delete()
             }
 
-            val ref = storage.reference.child(release.storagePath.trimStart('/'))
-            val downloadTask = ref.getFile(partFile)
-            downloadTask.addOnProgressListener { snapshot ->
-                val total = if (snapshot.totalByteCount > 0L) snapshot.totalByteCount else release.apkSize
-                onProgress(snapshot.bytesTransferred, total)
-            }
+            if (hasDownloadUrl) {
+                downloadViaHttps(
+                    url = release.downloadUrl.trim(),
+                    destination = partFile,
+                    expectedTotalBytes = release.apkSize,
+                    onProgress = onProgress
+                )
+            } else {
+                val ref = storage.reference.child(release.storagePath.trimStart('/'))
+                val downloadTask = ref.getFile(partFile)
+                downloadTask.addOnProgressListener { snapshot ->
+                    val total = if (snapshot.totalByteCount > 0L) snapshot.totalByteCount else release.apkSize
+                    onProgress(snapshot.bytesTransferred, total)
+                }
 
-            downloadTask.await()
+                downloadTask.await()
+            }
 
             if (finalFile.exists()) {
                 finalFile.delete()
@@ -388,6 +412,48 @@ class UpdateRepository(
             Result.failure(IllegalStateException(friendly, e))
         } catch (e: Exception) {
             Result.failure(IllegalStateException(e.localizedMessage ?: "Failed to download APK.", e))
+        }
+    }
+
+    private suspend fun downloadViaHttps(
+        url: String,
+        destination: File,
+        expectedTotalBytes: Long,
+        onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.android.package-archive, application/octet-stream")
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val hint = if (response.code == 404) {
+                    "Release APK download returned 404. If hosted on GitHub Releases, make sure the repository is Public and the release asset exists."
+                } else {
+                    "Release APK download failed (HTTP ${response.code})."
+                }
+                throw IllegalStateException(hint)
+            }
+
+            val body = response.body ?: throw IllegalStateException("Empty download response from server.")
+            val contentLength = body.contentLength().takeIf { it > 0L } ?: expectedTotalBytes
+            val buffer = ByteArray(64 * 1024)
+            var downloaded = 0L
+
+            body.byteStream().use { input ->
+                FileOutputStream(destination).use { output ->
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        onProgress(downloaded, contentLength)
+                    }
+                    output.flush()
+                }
+            }
         }
     }
 

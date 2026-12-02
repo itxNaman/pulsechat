@@ -209,7 +209,11 @@ fun AdminReleaseControlScreen(
                     )
                     AdminMetricRow(
                         label = "Latest Uploaded APK",
-                        value = latestRelease?.storagePath?.ifBlank { "—" } ?: "—"
+                        value = when {
+                            latestRelease?.downloadUrl?.isNotBlank() == true ->
+                                "GitHub Release (${latestRelease.storagePath.ifBlank { "APK" }})"
+                            else -> latestRelease?.storagePath?.ifBlank { "—" } ?: "—"
+                        }
                     )
                     AdminMetricRow(
                         label = "Last Release Date",
@@ -347,7 +351,7 @@ fun AdminReleaseControlScreen(
                         Text("Remote Dispatch (Cloud Function)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        text = "Triggers GitHub Actions via authenticated Firebase Cloud Function (uses server-side Secret Manager; no GitHub token is ever stored in the app).",
+                        text = "Optional Blaze Cloud Function trigger (not needed on free Spark plan — use OPEN RELEASE WORKFLOW above to run builds directly in GitHub Actions).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

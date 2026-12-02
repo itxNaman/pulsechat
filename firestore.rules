@@ -479,6 +479,7 @@ service cloud.firestore {
              data.versionName is string && data.versionName.size() > 0 && data.versionName.size() <= 40 &&
              data.releaseNotes is string && data.releaseNotes.size() <= 5000 &&
              data.storagePath is string && data.storagePath.matches('^releases/app-v[a-zA-Z0-9._-]+\\.apk$') &&
+             (!('downloadUrl' in data) || (data.downloadUrl is string && data.downloadUrl.size() <= 1000 && data.downloadUrl.matches('^https://.*'))) &&
              data.apkSize is int && data.apkSize > 0 &&
              data.sha256 is string && data.sha256.size() == 64 &&
              data.mandatory is bool &&

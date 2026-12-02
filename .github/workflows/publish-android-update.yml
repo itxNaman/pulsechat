@@ -271,15 +271,26 @@ jobs:
           echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK to Firebase Storage, publish Firestore metadata & trigger FCM notification
+      - name: Create or update GitHub Release with signed APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v${{ steps.meta.outputs.version_name }}"
+          name: "PulseChat v${{ steps.meta.outputs.version_name }} (build ${{ steps.version_check.outputs.next_version_code }})"
+          body: "${{ steps.meta.outputs.release_notes }}"
+          files: "${{ steps.apk_verify.outputs.apk_path }}"
+          fail_on_unmatched_files: true
+
+      - name: Publish Firestore metadata & send FCM update notifications
         env:
           FIREBASE_PROJECT_ID: ${{ steps.meta.outputs.firebase_project_id }}
           RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
         run: |
           node .github/scripts/publish_release.mjs \
             --mode publish \
+            --storage-mode "github" \
             --project-id "$FIREBASE_PROJECT_ID" \
             --apk-path "${{ steps.apk_verify.outputs.apk_path }}" \
+            --download-url "${{ github.server_url }}/${{ github.repository }}/releases/download/v${{ steps.meta.outputs.version_name }}/${{ steps.apk_verify.outputs.apk_filename }}" \
             --version-code "${{ steps.version_check.outputs.next_version_code }}" \
             --version-name "${{ steps.meta.outputs.version_name }}" \
             --release-notes "$RELEASE_NOTES" \
@@ -295,14 +306,6 @@ jobs:
           path: ${{ steps.apk_verify.outputs.apk_path }}
           retention-days: 30
 
-      - name: Create GitHub Release when triggered by version tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: "PulseChat v${{ steps.meta.outputs.version_name }} (build ${{ steps.version_check.outputs.next_version_code }})"
-          body: "${{ steps.meta.outputs.release_notes }}"
-          files: "${{ steps.apk_verify.outputs.apk_path }}"
-
       - name: Write release summary
         shell: bash
         run: |
@@ -315,10 +318,10 @@ jobs:
             echo "| Version Name | \`${{ steps.meta.outputs.version_name }}\` |"
             echo "| Version Code | \`${{ steps.version_check.outputs.next_version_code }}\` |"
             echo "| Update Type | \`${{ steps.meta.outputs.update_type }}\` |"
-            echo "| Storage Path | \`releases/${{ steps.apk_verify.outputs.apk_filename }}\` |"
+            echo "| APK Release URL | \`${{ github.server_url }}/${{ github.repository }}/releases/download/v${{ steps.meta.outputs.version_name }}/${{ steps.apk_verify.outputs.apk_filename }}\` |"
             echo "| APK Size | \`${{ steps.apk_verify.outputs.apk_size }} bytes\` |"
             echo "| SHA-256 | \`${{ steps.apk_verify.outputs.apk_sha256 }}\` |"
-            echo "| FCM Notification | Triggered via \`onReleasePublished\` Cloud Function |"
+            echo "| FCM Notification | Dispatched via Firebase Admin Messaging (Spark-compatible) |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up temporary credentials and keystore

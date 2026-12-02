@@ -3,10 +3,17 @@ import fs from "node:fs";
 import process from "node:process";
 import { cert, initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { getMessaging } from "firebase-admin/messaging";
 import { getStorage } from "firebase-admin/storage";
 
 const DEFAULT_DATABASE_ID =
   "ai-studio-android-connectr-e9a6dc18-6a5f-4f42-8961-409b604de1e3";
+
+const INVALID_FCM_TOKEN_CODES = new Set([
+  "messaging/registration-token-not-registered",
+  "messaging/invalid-registration-token",
+  "messaging/invalid-argument",
+]);
 
 function parseArgs(argv) {
   const args = {};
@@ -101,6 +108,10 @@ async function main() {
     const minSupported = Math.max(1, Number(args["min-supported-version-code"] || 1));
     const expectedSha256 = String(args.sha256 || "").trim().toLowerCase();
     const workflowUrl = String(args["workflow-url"] || "").trim();
+    const downloadUrl = String(args["download-url"] || "").trim();
+    const storageMode = String(args["storage-mode"] || (downloadUrl ? "github" : "firebase"))
+      .trim()
+      .toLowerCase();
 
     if (!apkPath || !fs.existsSync(apkPath)) {
       throw new Error(`Signed APK not found at: ${apkPath}`);
@@ -119,38 +130,46 @@ async function main() {
     }
 
     const storagePath = `releases/app-v${versionName}.apk`;
-    const bucket = getStorage().bucket(storageBucket);
 
-    console.log(`Uploading signed APK (${stat.size} bytes) to gs://${storageBucket}/${storagePath}...`);
-    await bucket.upload(apkPath, {
-      destination: storagePath,
-      resumable: false,
-      metadata: {
-        contentType: "application/vnd.android.package-archive",
-        cacheControl: "private, max-age=0, no-transform",
+    if (storageMode === "firebase") {
+      const bucket = getStorage().bucket(storageBucket);
+
+      console.log(`Uploading signed APK (${stat.size} bytes) to gs://${storageBucket}/${storagePath}...`);
+      await bucket.upload(apkPath, {
+        destination: storagePath,
+        resumable: false,
         metadata: {
-          versionCode: String(versionCode),
-          versionName,
-          sha256: actualSha256,
-          mandatory: String(mandatory),
+          contentType: "application/vnd.android.package-archive",
+          cacheControl: "private, max-age=0, no-transform",
+          metadata: {
+            versionCode: String(versionCode),
+            versionName,
+            sha256: actualSha256,
+            mandatory: String(mandatory),
+          },
         },
-      },
-    });
+      });
 
-    // Verify upload completion and exact byte size in Firebase Storage.
-    const remoteFile = bucket.file(storagePath);
-    const [exists] = await remoteFile.exists();
-    if (!exists) {
-      throw new Error(`Upload verification failed: ${storagePath} does not exist in Firebase Storage.`);
+      // Verify upload completion and exact byte size in Firebase Storage.
+      const remoteFile = bucket.file(storagePath);
+      const [exists] = await remoteFile.exists();
+      if (!exists) {
+        throw new Error(`Upload verification failed: ${storagePath} does not exist in Firebase Storage.`);
+      }
+      const [remoteMeta] = await remoteFile.getMetadata();
+      const remoteSize = Number(remoteMeta.size || 0);
+      if (remoteSize !== stat.size) {
+        throw new Error(
+          `Upload verification failed: remote size (${remoteSize}) != local APK size (${stat.size}).`
+        );
+      }
+      console.log(`Verified Firebase Storage object gs://${storageBucket}/${storagePath} (${remoteSize} bytes).`);
+    } else {
+      if (!downloadUrl.startsWith("https://")) {
+        throw new Error("download-url (https://...) is required when storage-mode is github.");
+      }
+      console.log(`Using GitHub Releases APK hosting (${stat.size} bytes): ${downloadUrl}`);
     }
-    const [remoteMeta] = await remoteFile.getMetadata();
-    const remoteSize = Number(remoteMeta.size || 0);
-    if (remoteSize !== stat.size) {
-      throw new Error(
-        `Upload verification failed: remote size (${remoteSize}) != local APK size (${stat.size}).`
-      );
-    }
-    console.log(`Verified Firebase Storage object gs://${storageBucket}/${storagePath} (${remoteSize} bytes).`);
 
     const buildTimestamp = new Date().toISOString();
     const releasePayload = {
@@ -158,6 +177,7 @@ async function main() {
       versionName,
       releaseNotes: releaseNotes || `PulseChat update v${versionName}`,
       storagePath,
+      ...(downloadUrl ? { downloadUrl } : {}),
       apkSize: stat.size,
       sha256: actualSha256,
       mandatory,
@@ -188,10 +208,128 @@ async function main() {
     console.log(
       `Successfully published v${versionName} (versionCode=${versionCode}) to Firestore (${databaseId}).`
     );
+
+    // Dispatch FCM update notifications directly from CI so Blaze Cloud Functions are optional.
+    try {
+      await dispatchFcmUpdateNotifications(db, {
+        versionCode,
+        versionName,
+        mandatory,
+      });
+    } catch (fcmErr) {
+      console.warn("Non-fatal FCM dispatch warning:", fcmErr?.message || fcmErr);
+    }
     return;
   }
 
   throw new Error(`Unsupported --mode: ${mode}`);
+}
+
+async function dispatchFcmUpdateNotifications(db, { versionCode, versionName, mandatory }) {
+  const dispatchRef = db.collection("app_config").doc("notification_dispatch");
+  const shouldSend = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(dispatchRef);
+    const data = snap.exists ? snap.data() || {} : {};
+    const notifiedList = Array.isArray(data.notifiedVersionCodes)
+      ? data.notifiedVersionCodes.map((n) => Number(n))
+      : [];
+    if (notifiedList.includes(versionCode)) {
+      return false;
+    }
+    tx.set(
+      dispatchRef,
+      {
+        lastNotifiedVersionCode: versionCode,
+        lastNotifiedVersionName: versionName,
+        notifiedVersionCodes: FieldValue.arrayUnion(versionCode),
+        dispatchedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return true;
+  });
+
+  if (!shouldSend) {
+    console.log(`Notifications already dispatched for versionCode ${versionCode}; skipping duplicate.`);
+    return;
+  }
+
+  const installationsSnap = await db
+    .collection("app_installations")
+    .where("notificationEnabled", "==", true)
+    .where("currentVersionCode", "<", versionCode)
+    .get();
+
+  const targets = [];
+  installationsSnap.forEach((doc) => {
+    const token = String(doc.get("fcmToken") || "").trim();
+    if (token.length > 0) {
+      targets.push({ docId: doc.id, token });
+    }
+  });
+
+  if (targets.length === 0) {
+    console.log(`No outdated installations with FCM tokens found for v${versionName} (${versionCode}).`);
+    return;
+  }
+
+  const messaging = getMessaging();
+  const invalidDocIds = [];
+  let successCount = 0;
+
+  for (let i = 0; i < targets.length; i += 500) {
+    const chunk = targets.slice(i, i + 500);
+    const tokens = chunk.map((t) => t.token);
+
+    const response = await messaging.sendEachForMulticast({
+      tokens,
+      notification: {
+        title: "New Update Available",
+        body: `PulseChat v${versionName} is ready. Tap to update.`,
+      },
+      data: {
+        type: "app_update",
+        versionCode: String(versionCode),
+        versionName,
+        mandatory: String(Boolean(mandatory)),
+        title: "New Update Available",
+        body: `PulseChat v${versionName} is ready. Tap to update.`,
+      },
+      android: {
+        priority: "high",
+        notification: {
+          channelId: "pulsechat_app_updates",
+          priority: "high",
+        },
+      },
+    });
+
+    successCount += response.successCount;
+    response.responses.forEach((res, idx) => {
+      if (!res.success) {
+        const code = res.error?.code || "";
+        if (INVALID_FCM_TOKEN_CODES.has(code)) {
+          invalidDocIds.push(chunk[idx].docId);
+        }
+      }
+    });
+  }
+
+  if (invalidDocIds.length > 0) {
+    const batch = db.batch();
+    invalidDocIds.forEach((docId) => {
+      batch.update(db.collection("app_installations").doc(docId), {
+        fcmToken: FieldValue.delete(),
+        lastSeen: FieldValue.serverTimestamp(),
+      });
+    });
+    await batch.commit();
+    console.log(`Cleaned up ${invalidDocIds.length} invalid/expired FCM tokens.`);
+  }
+
+  console.log(
+    `Sent FCM update notification for v${versionName} (${versionCode}) to ${successCount}/${targets.length} devices.`
+  );
 }
 
 main().catch((err) => {

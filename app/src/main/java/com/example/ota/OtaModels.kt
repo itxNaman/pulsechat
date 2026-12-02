@@ -15,6 +15,7 @@ data class AppReleaseInfo(
     val versionName: String = "",
     val releaseNotes: String = "",
     val storagePath: String = "",
+    val downloadUrl: String = "",
     val apkSize: Long = 0L,
     val sha256: String = "",
     val mandatory: Boolean = false,

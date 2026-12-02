@@ -93,4 +93,18 @@ class OtaValidationTest {
         assertEquals("200 KB", ApkUpdateManager.formatFileSize(200L * 1024L))
         assertEquals("14.5 MB", ApkUpdateManager.formatFileSize((14.5 * 1024 * 1024).toLong()))
     }
+
+    @Test
+    fun `release info supports direct HTTPS downloadUrl alongside storagePath`() {
+        val release = AppReleaseInfo(
+            versionCode = 3,
+            versionName = "1.2.0",
+            storagePath = "releases/app-v1.2.0.apk",
+            downloadUrl = "https://github.com/itxnaman/pulsechat/releases/download/v1.2.0/app-v1.2.0.apk",
+            apkSize = 1024L,
+            sha256 = "b".repeat(64)
+        )
+        assertTrue(release.downloadUrl.startsWith("https://"))
+        assertEquals("releases/app-v1.2.0.apk", release.storagePath)
+    }
 }
