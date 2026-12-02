@@ -153,6 +153,26 @@ service cloud.firestore {
              (!('note' in data) || (data.note is string && data.note.size() <= 300));
     }
 
+    function isValidStatusNote(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.noteText is string && data.noteText.size() <= 60 &&
+             data.trackId is int && data.trackId >= 0 &&
+             data.trackTitle is string && data.trackTitle.size() <= 120 &&
+             data.artistName is string && data.artistName.size() <= 120 &&
+             data.artworkUrl is string && data.artworkUrl.size() <= 500 &&
+             (data.artworkUrl == '' || data.artworkUrl.matches('^https://.*')) &&
+             data.previewUrl is string && data.previewUrl.size() <= 500 &&
+             (data.previewUrl == '' || data.previewUrl.matches('^https://.*')) &&
+             (data.noteText.size() > 0 || data.previewUrl.size() > 0) &&
+             data.expiresAtMs is int && data.expiresAtMs > 0 &&
+             data.sharedWith is list && data.sharedWith.size() <= 200 &&
+             request.auth.uid in data.sharedWith &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 50)) &&
+             (!('username' in data) || (data.username is string && data.username.size() <= 30)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 200000)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // USERS COLLECTION
     match /users/{userId} {
       allow get: if isSignedIn();
@@ -442,6 +462,30 @@ service cloud.firestore {
       allow update: if isOwner(userId) &&
                        incoming().userId == existing().userId &&
                        isValidStudyStatus(incoming());
+
+      allow delete: if isOwner(userId);
+    }
+
+    // 24-HOUR STATUS NOTES & MUSIC CLIPS SHARED WITH FRIENDS
+    match /statusNotes/{userId} {
+      allow get: if isSignedIn() && (
+        resource == null ||
+        userId == request.auth.uid ||
+        request.auth.uid in resource.data.sharedWith
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        request.auth.uid in resource.data.sharedWith
+      );
+
+      allow create: if isOwner(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'noteText', 'trackId', 'trackTitle', 'artistName', 'artworkUrl', 'previewUrl', 'expiresAtMs', 'sharedWith', 'updatedAt']) &&
+                       isValidStatusNote(incoming());
+
+      allow update: if isOwner(userId) &&
+                       incoming().userId == existing().userId &&
+                       isValidStatusNote(incoming());
 
       allow delete: if isOwner(userId);
     }

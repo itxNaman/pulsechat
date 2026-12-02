@@ -86,6 +86,7 @@ import com.example.data.model.CallSession
 import com.example.data.model.ChatPrefs
 import com.example.data.model.Conversation
 import com.example.data.model.FriendRequest
+import com.example.data.model.StatusNote
 import com.example.data.model.StudyLog
 import com.example.data.model.StudyStatus
 import com.example.data.model.StudySubject
@@ -93,6 +94,9 @@ import com.example.data.model.UserProfile
 import com.example.data.repository.ChatRepository
 import com.example.ui.call.CallLogsTabContent
 import com.example.ui.library.LibraryTabContent
+import com.example.ui.notes.EditStatusNoteSheet
+import com.example.ui.notes.FriendNotePlayerSheet
+import com.example.ui.notes.StatusNotesTray
 import com.example.ui.settings.sharePulseChatApp
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.launch
@@ -114,6 +118,7 @@ fun ConversationListScreen(
     onSelectHomeTab: (Int) -> Unit,
     friendUids: List<String>,
     studyStatuses: List<StudyStatus>,
+    statusNotes: List<StatusNote> = emptyList(),
     mySubjects: List<StudySubject>,
     myTodayLogs: List<StudyLog>,
     repository: ChatRepository,
@@ -135,6 +140,9 @@ fun ConversationListScreen(
     var showLockedChats by remember { mutableStateOf(false) }
     var pendingUnlockFolderOpen by remember { mutableStateOf(false) }
     var selectedConversationForActions by remember { mutableStateOf<Conversation?>(null) }
+    var showEditNoteSheet by remember { mutableStateOf(false) }
+    var editingExistingNote by remember { mutableStateOf<StatusNote?>(null) }
+    var selectedFriendNote by remember { mutableStateOf<StatusNote?>(null) }
     val scope = rememberCoroutineScope()
 
     val isLockedSessionOpen = ChatLockSessionManager.isUnlocked(currentUserId)
@@ -345,6 +353,23 @@ fun ConversationListScreen(
 
             when (activeHomeTab) {
                 0 -> {
+                    StatusNotesTray(
+                        currentUserId = currentUserId,
+                        currentProfile = currentProfile,
+                        statusNotes = statusNotes,
+                        peerProfiles = peerProfiles,
+                        onClickMyNote = { existing ->
+                            editingExistingNote = existing
+                            showEditNoteSheet = true
+                        },
+                        onClickFriendNote = { note ->
+                            selectedFriendNote = note
+                        }
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                     if (filteredConversations.isEmpty()) {
                         EmptyChatState(
                             hasSearch = searchQuery.isNotBlank(),
@@ -693,6 +718,55 @@ fun ConversationListScreen(
             onDismiss = { showCreateGroupDialog = false },
             onGroupCreated = { newConvId ->
                 onOpenConversation(newConvId)
+            }
+        )
+    }
+
+    if (showEditNoteSheet) {
+        EditStatusNoteSheet(
+            currentProfile = currentProfile,
+            initialNote = editingExistingNote,
+            onDismiss = { showEditNoteSheet = false },
+            onSave = { noteText, track ->
+                repository.saveStatusNote(
+                    noteText = noteText,
+                    track = track,
+                    friendUids = friendUids
+                )
+            },
+            onClear = {
+                repository.clearStatusNote()
+            }
+        )
+    }
+
+    if (selectedFriendNote != null) {
+        val friendNote = selectedFriendNote!!
+        FriendNotePlayerSheet(
+            note = friendNote,
+            liveProfile = peerProfiles[friendNote.userId],
+            onDismiss = { selectedFriendNote = null },
+            onReplyInChat = { targetUid ->
+                selectedFriendNote = null
+                val existingConv = conversations.firstOrNull {
+                    it.type == "direct" && it.participants.contains(targetUid)
+                }
+                if (existingConv != null) {
+                    onOpenConversation(existingConv.id)
+                } else {
+                    val targetProfile = peerProfiles[targetUid] ?: UserProfile(
+                        userId = targetUid,
+                        displayName = friendNote.displayName,
+                        username = friendNote.username,
+                        avatarUrl = friendNote.avatarUrl
+                    )
+                    scope.launch {
+                        val result = repository.startDirectConversation(targetProfile)
+                        if (result.isSuccess) {
+                            onOpenConversation(result.getOrThrow())
+                        }
+                    }
+                }
             }
         )
     }

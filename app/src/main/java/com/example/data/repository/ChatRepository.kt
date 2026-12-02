@@ -12,12 +12,15 @@ import com.example.data.model.FriendRequest
 import com.example.data.model.MatchedContact
 import com.example.data.model.PhoneDirectoryEntry
 import com.example.data.model.ProfileState
+import com.example.data.model.StatusNote
 import com.example.data.model.StudyLog
 import com.example.data.model.StudyStatus
 import com.example.data.model.StudySubject
 import com.example.data.model.UserProfile
 import com.example.data.model.UsernameEntry
 import com.example.data.model.VideoFrame
+import com.example.data.model.isActiveAt
+import com.example.data.music.SongTrack
 import com.example.util.ContactsMatcher
 import com.example.util.DevicePhoneContact
 import com.example.util.OperationType
@@ -1696,6 +1699,117 @@ class ChatRepository(private val db: FirebaseFirestore) {
                         "todayStudySeconds" to 0L,
                         "todayActivitySeconds" to 0L,
                         "todayDateKey" to dateKey,
+                        "sharedWith" to sharedList,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    // --- Instagram-Style 24h Status Notes + Song Clips ---
+
+    fun observeStatusNotes(): Flow<List<StatusNote>> = flow {
+        val uid = requireUserId()
+        val query = db.collection("statusNotes")
+            .whereArrayContains("sharedWith", uid)
+
+        val snapshots = query.snapshots().map { snapshot ->
+            val nowMs = System.currentTimeMillis()
+            snapshot.toObjects(
+                StatusNote::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+                .filter { it.isActiveAt(nowMs) }
+                .sortedWith(
+                    compareByDescending<StatusNote> { it.userId == uid }
+                        .thenByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                )
+        }.catch { e ->
+            logStreamErrorIfSignedIn(e, uid, OperationType.LIST, "statusNotes")
+            emit(emptyList())
+        }
+        snapshots.collect { emit(it) }
+    }
+
+    suspend fun saveStatusNote(
+        noteText: String,
+        track: SongTrack?,
+        friendUids: List<String>
+    ): Result<Unit> {
+        val uid = requireUserId()
+        val cleanText = noteText.trim().take(60)
+        val previewUrl = track?.previewUrl?.trim().orEmpty()
+        require(cleanText.isNotEmpty() || previewUrl.isNotEmpty()) {
+            "Add a short note or pick a song clip."
+        }
+        if (previewUrl.isNotEmpty()) {
+            require(previewUrl.startsWith("https://")) { "Invalid audio preview URL." }
+        }
+
+        val myProfile = profileCache[uid] ?: getUserProfile(uid).getOrNull()
+        val sharedList = (friendUids + uid).distinct().take(200)
+        val expiresAtMs = System.currentTimeMillis() + 24L * 60L * 60L * 1000L
+        val noteRef = db.collection("statusNotes").document(uid)
+
+        return try {
+            noteRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "displayName" to (myProfile?.displayName ?: "PulseChat User").take(50),
+                    "username" to (myProfile?.username ?: "").take(30),
+                    "avatarUrl" to (myProfile?.avatarUrl ?: "avatar_emerald"),
+                    "noteText" to cleanText,
+                    "trackId" to (track?.trackId ?: 0L),
+                    "trackTitle" to (track?.title ?: "").take(120),
+                    "artistName" to (track?.artist ?: "").take(120),
+                    "artworkUrl" to (track?.artworkUrl ?: "").take(500),
+                    "previewUrl" to previewUrl.take(500),
+                    "expiresAtMs" to expiresAtMs,
+                    "sharedWith" to sharedList,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, noteRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearStatusNote(): Result<Unit> {
+        val uid = requireUserId()
+        val noteRef = db.collection("statusNotes").document(uid)
+        return try {
+            noteRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, noteRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncNotesSharedWith(friendUids: List<String>) {
+        val uid = auth.currentUser?.uid ?: return
+        val sharedList = (friendUids + uid).distinct().take(200)
+        val noteRef = db.collection("statusNotes").document(uid)
+        try {
+            val snap = noteRef.get().await()
+            if (!snap.exists()) return
+            val expiresAtMs = (snap.get("expiresAtMs") as? Number)?.toLong() ?: 0L
+            if (expiresAtMs <= System.currentTimeMillis()) {
+                noteRef.delete().await()
+                return
+            }
+            val currentShared = (snap.get("sharedWith") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+            if (currentShared.toSet() != sharedList.toSet()) {
+                noteRef.update(
+                    mapOf(
                         "sharedWith" to sharedList,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

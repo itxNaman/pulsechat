@@ -228,3 +228,26 @@ data class StudyLog(
     val sharedWith: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class StatusNote(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val username: String = "",
+    val avatarUrl: String = "",
+    val noteText: String = "",
+    val trackId: Long = 0L,
+    val trackTitle: String = "",
+    val artistName: String = "",
+    val artworkUrl: String = "",
+    val previewUrl: String = "",
+    val expiresAtMs: Long = 0L,
+    val sharedWith: List<String> = emptyList(),
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun StatusNote.isActiveAt(nowMs: Long = System.currentTimeMillis()): Boolean {
+    return expiresAtMs > nowMs && (noteText.isNotBlank() || previewUrl.isNotBlank())
+}

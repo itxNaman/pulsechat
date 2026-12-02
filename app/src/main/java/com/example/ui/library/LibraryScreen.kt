@@ -88,6 +88,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.PulseAiViewModel
 import com.example.data.model.StudyCategory
 import com.example.data.model.StudyLog
 import com.example.data.model.StudyStatus
@@ -95,6 +97,8 @@ import com.example.data.model.StudySubject
 import com.example.data.model.UserProfile
 import com.example.data.repository.ChatRepository
 import com.example.service.StudyTimerController
+import com.example.ui.ai.StudyBuddyBottomSheet
+import com.example.ui.ai.StudyBuddyLauncherCard
 import com.example.ui.chat.UserAvatar
 import com.example.ui.profile.AVATAR_PRESETS
 import kotlinx.coroutines.delay
@@ -135,6 +139,13 @@ fun LibraryTabContent(
     var quickLogSubject by remember { mutableStateOf<StudySubject?>(null) }
     var selectedFriendStatus by remember { mutableStateOf<StudyStatus?>(null) }
     var selectedBottomSection by remember { mutableIntStateOf(0) } // 0 = Today's Log, 1 = My Subjects
+    var showStudyBuddySheet by remember { mutableStateOf(false) }
+    var studyBuddyInitialTab by remember { mutableIntStateOf(0) }
+
+    val aiViewModel: PulseAiViewModel = viewModel(key = "pulse_ai_study_$currentUserId")
+    val studyBuddyTurns by aiViewModel.studyBuddyTurns.collectAsStateWithLifecycle()
+    val studyBuddyState by aiViewModel.studyBuddyState.collectAsStateWithLifecycle()
+    val studyQuizState by aiViewModel.studyQuizState.collectAsStateWithLifecycle()
 
     LaunchedEffect(mySubjects) {
         if (selectedSubjectName.isBlank() && mySubjects.isNotEmpty()) {
@@ -513,6 +524,21 @@ fun LibraryTabContent(
             }
         }
 
+        // 2b. AI Study Buddy Card (Ask Buddy + Notes Photo + Practice Quiz)
+        item {
+            StudyBuddyLauncherCard(
+                selectedSubjectName = selectedSubjectName,
+                onOpenTutor = {
+                    studyBuddyInitialTab = 0
+                    showStudyBuddySheet = true
+                },
+                onOpenQuiz = {
+                    studyBuddyInitialTab = 1
+                    showStudyBuddySheet = true
+                }
+            )
+        }
+
         // 3. Candid Friends Row (horizontal cards instead of cluttered stacked banners)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -715,6 +741,35 @@ fun LibraryTabContent(
                     }
                 }
             }
+        )
+    }
+
+    if (showStudyBuddySheet) {
+        val activeSubject = if (timerState.isActive) timerState.subjectName else selectedSubjectName
+        val activeCategory = if (timerState.isActive) timerState.category else selectedCategory
+        StudyBuddyBottomSheet(
+            initialTab = studyBuddyInitialTab,
+            subjectName = activeSubject,
+            category = activeCategory,
+            turns = studyBuddyTurns,
+            tutorState = studyBuddyState,
+            quizState = studyQuizState,
+            onAskBuddy = { question, bmp ->
+                aiViewModel.askStudyBuddy(
+                    question = question,
+                    subjectName = activeSubject,
+                    category = activeCategory,
+                    noteBitmap = bmp
+                )
+            },
+            onClearTutorChat = { aiViewModel.clearStudyBuddyChat() },
+            onGenerateQuiz = { focusTopic ->
+                aiViewModel.generateStudyQuiz(
+                    subjectName = activeSubject,
+                    focusTopic = focusTopic
+                )
+            },
+            onDismiss = { showStudyBuddySheet = false }
         )
     }
 }

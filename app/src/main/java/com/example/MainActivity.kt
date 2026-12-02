@@ -76,6 +76,7 @@ import com.example.ui.profile.CompleteProfileScreen
 import com.example.ui.profile.ProfileSetupDialog
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.util.MusicClipPlayer
 import com.example.util.NotificationHelper
 import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
@@ -100,8 +101,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         configureAppCheck(this, intent)
+        enableEdgeToEdge()
         NotificationHelper.ensureChannels(this)
         handleIncomingIntent(intent)
 
@@ -213,6 +214,7 @@ fun PulseChatApp(
                     AppRuntimeState.isAppInForeground = false
                     AppRuntimeState.activeConversationId = null
                     AppRuntimeState.activeCallId = null
+                    MusicClipPlayer.stop()
                     PulseSyncService.stop(context)
                     val credManager = CredentialManager.create(context)
                     signOutUser(
@@ -395,6 +397,7 @@ fun AuthenticatedChatFlow(
                 }
                 Lifecycle.Event.ON_STOP -> {
                     AppRuntimeState.isAppInForeground = false
+                    MusicClipPlayer.stop()
                     AppRuntimeState.processScope.launch {
                         repository.updatePresence("offline")
                     }
@@ -410,6 +413,7 @@ fun AuthenticatedChatFlow(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             AppRuntimeState.isAppInForeground = false
+            MusicClipPlayer.stop()
             AppRuntimeState.processScope.launch { repository.updatePresence("offline") }
         }
     }
@@ -436,6 +440,10 @@ fun AuthenticatedChatFlow(
 
     val studyStatuses by remember(currentUserId) {
         repository.observeFriendsStudyStatuses()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val statusNotes by remember(currentUserId) {
+        repository.observeStatusNotes()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val mySubjects by remember(currentUserId) {
@@ -480,6 +488,7 @@ fun AuthenticatedChatFlow(
     LaunchedEffect(friendUids, profileState) {
         if (profileState is ProfileState.Ready) {
             repository.syncStudySharedWith(friendUids)
+            repository.syncNotesSharedWith(friendUids)
         }
     }
 
@@ -863,6 +872,7 @@ fun AuthenticatedChatFlow(
                             onSelectHomeTab = { activeHomeTab = it },
                             friendUids = friendUids,
                             studyStatuses = studyStatuses,
+                            statusNotes = statusNotes,
                             mySubjects = mySubjects,
                             myTodayLogs = myTodayLogs,
                             repository = repository,

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Call
@@ -125,11 +126,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.example.ai.PulseAiViewModel
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.UserProfile
 import com.example.data.repository.ChatRepository
+import com.example.ui.ai.ChatSummaryBottomSheet
+import com.example.ui.ai.SmartReplyAiBar
 import com.example.ui.theme.BubbleIncomingDark
 import com.example.ui.theme.BubbleIncomingLight
 import com.example.ui.theme.BubbleOutgoingDark
@@ -181,8 +186,14 @@ fun ChatScreen(
     var previewImageMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var forwardMessageTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var showContactInfoDialog by remember { mutableStateOf(false) }
+    var showAiSummarySheet by remember { mutableStateOf(false) }
     var peerProfile by remember { mutableStateOf<UserProfile?>(null) }
     var isTypingPublished by remember { mutableStateOf(false) }
+
+    val aiViewModel: PulseAiViewModel = viewModel(key = "pulse_ai_chat_$conversationId")
+    val summaryState by aiViewModel.summaryState.collectAsStateWithLifecycle()
+    val smartReplyState by aiViewModel.smartReplyState.collectAsStateWithLifecycle()
+    val polishDraftState by aiViewModel.polishDraftState.collectAsStateWithLifecycle()
 
     // Voice Recording state
     val voiceRecorder = remember { VoiceNoteRecorder(context) }
@@ -456,6 +467,23 @@ fun ChatScreen(
                             Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
+                    IconButton(
+                        onClick = {
+                            showAiSummarySheet = true
+                            aiViewModel.summarizeChat(
+                                messages = messages,
+                                currentUserId = currentUserId,
+                                chatTitle = displayTitle
+                            )
+                        },
+                        modifier = Modifier.testTag("chat_ai_summarize_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = "AI Catch-Up Summary",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Box {
                         IconButton(
                             onClick = { showOverflowMenu = true },
@@ -674,6 +702,35 @@ fun ChatScreen(
                         }
                     }
                 }
+            }
+
+            // AI Smart Replies & Draft Polish strip
+            if (!isRecordingVoice) {
+                SmartReplyAiBar(
+                    hasDraftText = textInput.isNotBlank(),
+                    smartReplyState = smartReplyState,
+                    polishDraftState = polishDraftState,
+                    onRequestSmartReplies = {
+                        aiViewModel.generateSmartReplies(
+                            messages = messages,
+                            currentUserId = currentUserId,
+                            chatTitle = displayTitle
+                        )
+                    },
+                    onSelectReply = { selectedReply ->
+                        textInput = selectedReply
+                    },
+                    onDismissSmartReplies = { aiViewModel.clearSmartReplies() },
+                    onRequestPolishDraft = {
+                        aiViewModel.polishDraft(
+                            draft = textInput,
+                            messages = messages,
+                            currentUserId = currentUserId,
+                            onPolished = { polished -> textInput = polished }
+                        )
+                    },
+                    onDismissPolishError = { aiViewModel.clearPolishDraft() }
+                )
             }
 
             // Bottom Input Bar or Active Voice Recorder Bar
@@ -1002,6 +1059,21 @@ fun ChatScreen(
                     }
                 }
             }
+        )
+    }
+
+    if (showAiSummarySheet) {
+        ChatSummaryBottomSheet(
+            chatTitle = displayTitle,
+            summaryState = summaryState,
+            onRefresh = {
+                aiViewModel.summarizeChat(
+                    messages = messages,
+                    currentUserId = currentUserId,
+                    chatTitle = displayTitle
+                )
+            },
+            onDismiss = { showAiSummarySheet = false }
         )
     }
 

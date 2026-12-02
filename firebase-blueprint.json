@@ -187,6 +187,27 @@
       },
       "required": ["userId", "subjectName", "category", "durationSeconds", "dateKey", "sharedWith", "createdAt"]
     },
+    "StatusNote": {
+      "title": "StatusNote",
+      "description": "24-hour status note with optional online music clip preview shared with friends.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner user ID" },
+        "displayName": { "type": "string", "description": "Author display name" },
+        "username": { "type": "string", "description": "Author username" },
+        "avatarUrl": { "type": "string", "description": "Author avatar URL or preset key" },
+        "noteText": { "type": "string", "description": "Short 24-hour status note text (max 60 chars)" },
+        "trackId": { "type": "integer", "description": "iTunes catalog track ID (0 if none)" },
+        "trackTitle": { "type": "string", "description": "Song title" },
+        "artistName": { "type": "string", "description": "Song artist" },
+        "artworkUrl": { "type": "string", "description": "HTTPS album artwork URL" },
+        "previewUrl": { "type": "string", "description": "HTTPS 30-second song audio clip URL" },
+        "expiresAtMs": { "type": "integer", "description": "Epoch millis when note expires (updatedAt + 24h)" },
+        "sharedWith": { "type": "array", "description": "Owner and friend UIDs allowed to view this note" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of note creation or update" }
+      },
+      "required": ["userId", "noteText", "trackId", "trackTitle", "artistName", "artworkUrl", "previewUrl", "expiresAtMs", "sharedWith", "updatedAt"]
+    },
     "PhoneDirectoryEntry": {
       "title": "PhoneDirectoryEntry",
       "description": "Hashed phone index entry mapping a SHA-256 normalized phone hash to a user ID for privacy-preserving contact matching.",
@@ -310,6 +331,10 @@
     "/users/{userId}/studyLogs/{logId}": {
       "schema": { "$ref": "#/entities/StudyLog" },
       "description": "Daily completed study, fitness, and project logs shared with friends"
+    },
+    "/statusNotes/{userId}": {
+      "schema": { "$ref": "#/entities/StatusNote" },
+      "description": "24-hour Instagram-style status notes and online song clips shared with accepted friends"
     },
     "/app_config/latest_release": {
       "schema": { "$ref": "#/entities/AppReleaseInfo" },

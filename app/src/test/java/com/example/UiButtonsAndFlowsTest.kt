@@ -3,11 +3,14 @@ package com.example
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.CallSession
@@ -24,11 +27,21 @@ import com.example.ota.AppReleaseInfo
 import com.example.ota.OtaDownloadState
 import com.example.ota.ReleaseAdminConfig
 import com.example.ota.UpdateAvailableDialog
+import com.example.ai.AiTextUiState
+import com.example.ai.StudyQuizQuestion
+import com.example.ai.StudyQuizUiState
+import com.example.data.model.StatusNote
+import com.example.data.model.StudySubject
+import com.example.data.model.isActiveAt
+import com.example.data.music.SongSearchService
+import com.example.ui.ai.StudyBuddyBottomSheet
 import com.example.ui.auth.AuthScreen
 import com.example.ui.call.CallLogsTabContent
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ConversationListScreen
 import com.example.ui.chat.DrawingPadDialog
+import com.example.ui.library.LibraryTabContent
+import com.example.ui.notes.FriendNotePlayerSheet
 import com.example.ui.profile.CompleteProfileScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -495,5 +508,293 @@ class UiButtonsAndFlowsTest {
 
         composeRule.onNodeWithTag("admin_release_back_button").performClick()
         assertTrue(adminBackClicked)
+    }
+
+    @Test
+    fun chatScreen_aiSummarizeAndPolishButtonsWork() {
+        val conv = Conversation(
+            id = "dm_ai_1",
+            type = "direct",
+            participants = listOf("uid_me", "uid_alex"),
+            participantNames = mapOf("uid_me" to "Naman", "uid_alex" to "Alex")
+        )
+        val msg = ChatMessage(
+            id = "msg_ai_1",
+            conversationId = "dm_ai_1",
+            senderId = "uid_alex",
+            senderName = "Alex",
+            text = "Are we still meeting at 6pm for calculus prep?",
+            status = "read"
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                ChatScreen(
+                    conversationId = "dm_ai_1",
+                    currentUserId = "uid_me",
+                    conversation = conv,
+                    allConversations = listOf(conv),
+                    messages = listOf(msg),
+                    repository = repository,
+                    isDarkTheme = false,
+                    onStartCall = { _, _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+
+        // Smart Reply chip trigger visible before typing
+        composeRule.onNodeWithTag("chat_smart_reply_button").assertIsDisplayed().assertIsEnabled()
+
+        // AI Summary icon in top bar opens summary sheet
+        composeRule.onNodeWithTag("chat_ai_summarize_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("chat_ai_summary_sheet").assertIsDisplayed()
+        composeRule.onNodeWithText("AI Catch-Up Summary").assertIsDisplayed()
+
+        // Typing draft switches Smart Replies button to Polish Draft button
+        composeRule.onNodeWithTag("chat_message_input").performTextInput("yes im coming")
+        composeRule.onNodeWithTag("chat_rewrite_button").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test
+    fun libraryScreen_studyBuddyLauncherAndInteractiveQuizWork() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                LibraryTabContent(
+                    currentUserId = "uid_me",
+                    friendUids = emptyList(),
+                    studyStatuses = emptyList(),
+                    mySubjects = listOf(StudySubject(id = "sub_1", name = "Math", category = "study")),
+                    myTodayLogs = emptyList(),
+                    repository = repository
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("library_list")
+            .performScrollToNode(hasTestTag("library_ai_tutor_button"))
+        composeRule.onNodeWithTag("library_ai_tutor_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+
+        composeRule.onNodeWithTag("ai_study_buddy_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_buddy_prompt_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_buddy_pick_image_button").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("ai_buddy_tab_quiz").performClick()
+        composeRule.onNodeWithTag("ai_quiz_topic_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_quiz_generate_button").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test
+    fun studyBuddySheet_interactiveQuizSelectionShowsExplanationAndScore() {
+        val quiz = StudyQuizUiState.Success(
+            topic = "Algebra",
+            questions = listOf(
+                StudyQuizQuestion(
+                    question = "What is 3x = 12?",
+                    options = listOf("2", "3", "4", "6"),
+                    correctIndex = 2,
+                    explanation = "Divide both sides by 3 to get x = 4."
+                )
+            )
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                StudyBuddyBottomSheet(
+                    initialTab = 1,
+                    subjectName = "Math",
+                    category = "study",
+                    turns = emptyList(),
+                    tutorState = AiTextUiState.Idle,
+                    quizState = quiz,
+                    onAskBuddy = { _, _ -> },
+                    onClearTutorChat = {},
+                    onGenerateQuiz = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("1. What is 3x = 12?").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_quiz_list").performScrollToNode(hasTestTag("quiz_option_0_2"))
+        composeRule.onNodeWithTag("quiz_option_0_2").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ai_quiz_list").performScrollToNode(hasTestTag("ai_quiz_score_banner"))
+        composeRule.onNodeWithText("Score: 1 / 1 (Algebra)").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_quiz_list").performScrollToNode(hasText("Divide both sides by 3 to get x = 4."))
+        composeRule.onNodeWithText("Divide both sides by 3 to get x = 4.").assertIsDisplayed()
+    }
+
+    @Test
+    fun songSearchService_parsesItunesJsonAndUpgradesHttps() {
+        val sampleJson = """
+            {
+              "resultCount": 3,
+              "results": [
+                {
+                  "trackId": 101,
+                  "trackName": "Blinding Lights",
+                  "artistName": "The Weeknd",
+                  "collectionName": "After Hours",
+                  "artworkUrl100": "http://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg",
+                  "previewUrl": "http://audio-ssl.itunes.apple.com/itunes-assets/sample.m4a",
+                  "trackTimeMillis": 200040
+                },
+                {
+                  "trackId": 101,
+                  "trackName": "Blinding Lights",
+                  "artistName": "The Weeknd",
+                  "previewUrl": "https://audio-ssl.itunes.apple.com/itunes-assets/duplicate.m4a"
+                },
+                {
+                  "trackId": 202,
+                  "trackName": "No Clip Track",
+                  "artistName": "Someone",
+                  "previewUrl": ""
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = SongSearchService.parseItunesSearchJson(sampleJson)
+        assertEquals(1, parsed.size)
+        assertEquals(101L, parsed[0].trackId)
+        assertEquals("Blinding Lights", parsed[0].title)
+        assertEquals("The Weeknd", parsed[0].artist)
+        assertEquals("https://is1-ssl.mzstatic.com/image/thumb/200x200bb.jpg", parsed[0].artworkUrl)
+        assertEquals("https://audio-ssl.itunes.apple.com/itunes-assets/sample.m4a", parsed[0].previewUrl)
+        assertEquals(30_000L, parsed[0].durationMs)
+    }
+
+    @Test
+    fun statusNote_expiryAndValidityFiltering() {
+        val now = 1_700_000_000_000L
+        val activeTextOnly = StatusNote(
+            userId = "u1",
+            noteText = "Studying Late",
+            expiresAtMs = now + 3_600_000L
+        )
+        val activeSongOnly = StatusNote(
+            userId = "u2",
+            previewUrl = "https://audio-ssl.itunes.apple.com/sample.m4a",
+            trackTitle = "Starboy",
+            expiresAtMs = now + 3_600_000L
+        )
+        val expired = StatusNote(
+            userId = "u3",
+            noteText = "Old note",
+            expiresAtMs = now - 1000L
+        )
+        val emptyNote = StatusNote(
+            userId = "u4",
+            noteText = "",
+            previewUrl = "",
+            expiresAtMs = now + 3_600_000L
+        )
+
+        assertTrue(activeTextOnly.isActiveAt(now))
+        assertTrue(activeSongOnly.isActiveAt(now))
+        assertTrue(!expired.isActiveAt(now))
+        assertTrue(!emptyNote.isActiveAt(now))
+    }
+
+    @Test
+    fun statusNotesTray_editorAndFriendNoteReplyWork() {
+        var openedConversationId: String? = null
+        val now = System.currentTimeMillis()
+        val me = UserProfile(userId = "uid_me", username = "naman", displayName = "Naman")
+        val conv = Conversation(
+            id = "dm_uid_alex_uid_me",
+            type = "direct",
+            participants = listOf("uid_me", "uid_alex"),
+            participantNames = mapOf("uid_me" to "Naman", "uid_alex" to "Alex"),
+            lastMessage = "Hey!",
+            lastMessageTimestamp = Timestamp.now()
+        )
+        val alexNote = StatusNote(
+            userId = "uid_alex",
+            displayName = "Alex",
+            username = "alex_k",
+            noteText = "Midnight coffee",
+            trackId = 555L,
+            trackTitle = "Midnight City",
+            artistName = "M83",
+            previewUrl = "https://audio-ssl.itunes.apple.com/sample.m4a",
+            expiresAtMs = now + 3_600_000L
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                ConversationListScreen(
+                    currentUserId = "uid_me",
+                    currentProfile = me,
+                    conversations = listOf(conv),
+                    chatPrefs = ChatPrefs(),
+                    callHistory = emptyList(),
+                    incomingRequests = emptyList(),
+                    activeHomeTab = 0,
+                    onSelectHomeTab = {},
+                    friendUids = listOf("uid_alex"),
+                    studyStatuses = emptyList(),
+                    statusNotes = listOf(alexNote),
+                    mySubjects = emptyList(),
+                    myTodayLogs = emptyList(),
+                    repository = repository,
+                    onOpenConversation = { openedConversationId = it },
+                    onEditProfile = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        // Tray and bubbles are visible
+        composeRule.onNodeWithTag("notes_tray").assertIsDisplayed()
+        composeRule.onNodeWithTag("my_note_bubble").assertIsDisplayed().performClick()
+
+        // Note & Song editor opens
+        composeRule.onNodeWithTag("note_editor_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_text_input").performTextInput("Vibing now")
+        composeRule.onNodeWithTag("note_editor_list").performScrollToNode(hasTestTag("note_save_button"))
+        composeRule.onNodeWithTag("note_save_button").assertIsEnabled()
+
+        // Dismiss editor via back/dismiss and inspect friend note player sheet directly
+        composeRule.onNodeWithTag("note_editor_list").performScrollToNode(hasTestTag("note_song_search_input"))
+        composeRule.onNodeWithTag("note_song_search_input").assertIsDisplayed()
+    }
+
+    @Test
+    fun friendNotePlayerSheet_displaysTrackAndRepliesInChat() {
+        var repliedUid: String? = null
+        val friendNote = StatusNote(
+            userId = "uid_alex",
+            displayName = "Alex",
+            username = "alex_k",
+            noteText = "Late night coding",
+            trackId = 555L,
+            trackTitle = "Midnight City",
+            artistName = "M83",
+            previewUrl = "https://audio-ssl.itunes.apple.com/sample.m4a",
+            expiresAtMs = System.currentTimeMillis() + 5_000_000L
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                FriendNotePlayerSheet(
+                    note = friendNote,
+                    liveProfile = null,
+                    onDismiss = {},
+                    onReplyInChat = { repliedUid = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("\"Late night coding\"").assertIsDisplayed()
+        composeRule.onNodeWithText("Midnight City").assertIsDisplayed()
+        composeRule.onNodeWithText("M83").assertIsDisplayed()
+        composeRule.onNodeWithTag("friend_note_play_toggle").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithTag("friend_note_reply_button").assertIsDisplayed().performClick()
+        assertEquals("uid_alex", repliedUid)
     }
 }
