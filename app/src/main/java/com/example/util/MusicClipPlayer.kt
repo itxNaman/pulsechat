@@ -106,6 +106,7 @@ object MusicClipPlayer {
                         )
                     } else {
                         VoiceNotePlayer.stop()
+                        FocusSoundscapePlayer.pause()
                         mp.start()
                         _state.value = _state.value.copy(
                             isPlaying = true,
@@ -122,6 +123,7 @@ object MusicClipPlayer {
 
         stop()
         VoiceNotePlayer.stop()
+        FocusSoundscapePlayer.pause()
 
         val cachedFile = context?.applicationContext?.let { cacheFileFor(it, cleanUrl) }
             ?.takeIf { it.exists() && it.length() >= MIN_VALID_AUDIO_BYTES }

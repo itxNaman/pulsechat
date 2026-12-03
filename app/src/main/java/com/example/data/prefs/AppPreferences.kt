@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.example.util.FocusSoundscape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,7 +44,11 @@ data class UserSettingsState(
     val backgroundSyncEnabled: Boolean = true,
     val hideNotificationSender: Boolean = true,
     val chatWallpaper: ChatWallpaper = ChatWallpaper.DEFAULT,
-    val customWallpaperPath: String = ""
+    val customWallpaperPath: String = "",
+    val focusSoundscape: FocusSoundscape = FocusSoundscape.OFF,
+    val focusSoundscapeVolume: Float = 0.45f,
+    val circadianLightingEnabled: Boolean = true,
+    val ambientHapticsEnabled: Boolean = true
 )
 
 data class ActiveTimerState(
@@ -90,7 +95,11 @@ class AppPreferences(context: Context) {
             backgroundSyncEnabled = prefs.getBoolean(KEY_BG_SYNC, true),
             hideNotificationSender = prefs.getBoolean(KEY_HIDE_NOTIF_SENDER, true),
             chatWallpaper = effectiveWallpaper,
-            customWallpaperPath = validPath
+            customWallpaperPath = validPath,
+            focusSoundscape = FocusSoundscape.fromKey(prefs.getString(KEY_FOCUS_SOUNDSCAPE, FocusSoundscape.OFF.key)),
+            focusSoundscapeVolume = prefs.getFloat(KEY_FOCUS_SOUNDSCAPE_VOLUME, 0.45f).coerceIn(0.1f, 1.0f),
+            circadianLightingEnabled = prefs.getBoolean(KEY_CIRCADIAN_LIGHTING, true),
+            ambientHapticsEnabled = prefs.getBoolean(KEY_AMBIENT_HAPTICS, true)
         )
     }
 
@@ -127,6 +136,27 @@ class AppPreferences(context: Context) {
     fun setChatWallpaper(wallpaper: ChatWallpaper) {
         prefs.edit().putString(KEY_CHAT_WALLPAPER, wallpaper.key).apply()
         _settings.value = _settings.value.copy(chatWallpaper = wallpaper)
+    }
+
+    fun setFocusSoundscape(soundscape: FocusSoundscape) {
+        prefs.edit().putString(KEY_FOCUS_SOUNDSCAPE, soundscape.key).apply()
+        _settings.value = _settings.value.copy(focusSoundscape = soundscape)
+    }
+
+    fun setFocusSoundscapeVolume(volume: Float) {
+        val clamped = volume.coerceIn(0.1f, 1.0f)
+        prefs.edit().putFloat(KEY_FOCUS_SOUNDSCAPE_VOLUME, clamped).apply()
+        _settings.value = _settings.value.copy(focusSoundscapeVolume = clamped)
+    }
+
+    fun setCircadianLightingEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CIRCADIAN_LIGHTING, enabled).apply()
+        _settings.value = _settings.value.copy(circadianLightingEnabled = enabled)
+    }
+
+    fun setAmbientHapticsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AMBIENT_HAPTICS, enabled).apply()
+        _settings.value = _settings.value.copy(ambientHapticsEnabled = enabled)
     }
 
     suspend fun setCustomWallpaperImage(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
@@ -220,6 +250,10 @@ class AppPreferences(context: Context) {
         const val KEY_HIDE_NOTIF_SENDER = "hide_notification_sender"
         const val KEY_CHAT_WALLPAPER = "chat_wallpaper"
         const val KEY_CUSTOM_WALLPAPER_PATH = "custom_wallpaper_path"
+        const val KEY_FOCUS_SOUNDSCAPE = "focus_soundscape"
+        const val KEY_FOCUS_SOUNDSCAPE_VOLUME = "focus_soundscape_volume"
+        const val KEY_CIRCADIAN_LIGHTING = "circadian_lighting_enabled"
+        const val KEY_AMBIENT_HAPTICS = "ambient_haptics_enabled"
 
         const val KEY_TIMER_ACTIVE = "timer_active"
         const val KEY_TIMER_RUNNING = "timer_running"

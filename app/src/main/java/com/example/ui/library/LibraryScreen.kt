@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -48,6 +49,9 @@ import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -66,6 +70,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,6 +91,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -103,11 +109,19 @@ import com.example.data.model.StudyLog
 import com.example.data.model.StudyStatus
 import com.example.data.model.StudySubject
 import com.example.data.model.UserProfile
+import com.example.data.prefs.AppPreferences
 import com.example.data.repository.ChatRepository
 import com.example.service.StudyTimerController
 import com.example.ui.ai.StudyBuddyBottomSheet
 import com.example.ui.chat.UserAvatar
+import com.example.ui.components.BreathingFocusAura
+import com.example.ui.components.BreathingPulseDot
+import com.example.ui.components.rememberAmbientHaptic
 import com.example.ui.profile.AVATAR_PRESETS
+import com.example.ui.theme.LocalAmbientUiSettings
+import com.example.ui.theme.ambientCircadianBackdrop
+import com.example.util.FocusSoundscape
+import com.example.util.FocusSoundscapePlayer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -123,10 +137,16 @@ fun LibraryTabContent(
     mySubjects: List<StudySubject>,
     myTodayLogs: List<StudyLog>,
     repository: ChatRepository,
+    preferences: AppPreferences? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appPrefs = preferences ?: remember(context) { AppPreferences(context) }
+    val settingsState by appPrefs.settings.collectAsStateWithLifecycle()
+    val soundscapeState by FocusSoundscapePlayer.state.collectAsStateWithLifecycle()
+    val ambientUi = LocalAmbientUiSettings.current
+    val performHaptic = rememberAmbientHaptic()
 
     val timerState by StudyTimerController.timerState.collectAsStateWithLifecycle()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -225,11 +245,16 @@ fun LibraryTabContent(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .ambientCircadianBackdrop(
+                mood = ambientUi.circadianMood,
+                intensity = 1.05f,
+                centerYFraction = 0.16f
+            )
             .testTag("library_list"),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Calm Studio Top Strip (clean title + clickable Today pill)
+        // 1. Calm Studio Top Strip (clean title + circadian badge + clickable Today pill)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -244,16 +269,17 @@ fun LibraryTabContent(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (activeFriendsCount > 0) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                                )
+                        BreathingPulseDot(
+                            color = if (activeFriendsCount > 0) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                            },
+                            isPulsing = activeFriendsCount > 0,
+                            dotSize = 7.dp,
+                            testTag = "library_friends_focusing_pulse"
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = when (activeFriendsCount) {
                                 0 -> "Quiet studio right now"
@@ -261,7 +287,19 @@ fun LibraryTabContent(
                                 else -> "$activeFriendsCount friends focusing now"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (ambientUi.circadianMood != null) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = ambientUi.circadianMood.phase.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ambientUi.circadianMood.primaryGlow,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.testTag("library_circadian_badge")
                         )
                     }
                 }
@@ -273,6 +311,7 @@ fun LibraryTabContent(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
                         .clickable {
+                            performHaptic(HapticFeedbackType.TextHandleMove)
                             sheetSegmentIndex = 0
                             showLogsAndSubjectsSheet = true
                         }
@@ -300,19 +339,23 @@ fun LibraryTabContent(
             }
         }
 
-        // 2. Centered Airy Focus Stage (Zero clutter, 1 subject pill + big tabular timer + 1 CTA)
+        // 2. Centered Airy Focus Stage (Zero clutter, 1 subject pill + breathing timer aura + 1 CTA)
         item {
             val isRunning = timerState.isRunning
             val displayElapsedSec = timerState.currentElapsedSeconds(nowMs)
+            val heroPrimary = ambientUi.circadianMood?.primaryGlow ?: MaterialTheme.colorScheme.primary
+            val heroSecondary = ambientUi.circadianMood?.secondaryGlow ?: MaterialTheme.colorScheme.secondary
             val heroBrush = Brush.verticalGradient(
                 colors = if (isRunning) {
                     listOf(
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.06f)
+                        heroPrimary.copy(alpha = 0.10f),
+                        heroSecondary.copy(alpha = 0.06f)
                     )
                 } else {
                     listOf(
-                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                        heroPrimary.copy(alpha = if (ambientUi.circadianMood != null) 0.10f else 0f),
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
                         MaterialTheme.colorScheme.surfaceContainerLow
                     )
                 }
@@ -324,7 +367,7 @@ fun LibraryTabContent(
                 border = BorderStroke(
                     width = 1.dp,
                     color = if (isRunning) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)
                     } else {
                         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)
                     }
@@ -333,12 +376,19 @@ fun LibraryTabContent(
                     .fillMaxWidth()
                     .background(heroBrush, RoundedCornerShape(28.dp))
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 26.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    BreathingFocusAura(
+                        isRunning = isRunning,
+                        primaryColor = MaterialTheme.colorScheme.primary,
+                        secondaryColor = heroSecondary,
+                        modifier = Modifier.matchParentSize()
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 26.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
                     // Single interactive Subject Selector Pill
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -473,6 +523,12 @@ fun LibraryTabContent(
                                     note = timerNote,
                                     friendUids = friendUids
                                 )
+                                performHaptic(HapticFeedbackType.LongPress)
+                                FocusSoundscapePlayer.syncWithTimer(
+                                    isTimerRunning = true,
+                                    preferredSoundscape = settingsState.focusSoundscape,
+                                    volume = settingsState.focusSoundscapeVolume
+                                )
                                 Toast.makeText(context, "Focus session live", Toast.LENGTH_SHORT).show()
                             },
                             shape = RoundedCornerShape(18.dp),
@@ -493,10 +549,17 @@ fun LibraryTabContent(
                         ) {
                             OutlinedButton(
                                 onClick = {
+                                    performHaptic(HapticFeedbackType.TextHandleMove)
                                     if (timerState.isRunning) {
                                         StudyTimerController.pauseTimer(context, friendUids)
+                                        FocusSoundscapePlayer.pause()
                                     } else {
                                         StudyTimerController.resumeTimer(context, friendUids)
+                                        FocusSoundscapePlayer.syncWithTimer(
+                                            isTimerRunning = true,
+                                            preferredSoundscape = settingsState.focusSoundscape,
+                                            volume = settingsState.focusSoundscapeVolume
+                                        )
                                     }
                                 },
                                 shape = RoundedCornerShape(16.dp),
@@ -516,7 +579,9 @@ fun LibraryTabContent(
 
                             Button(
                                 onClick = {
+                                    performHaptic(HapticFeedbackType.LongPress)
                                     StudyTimerController.stopAndSave(context, friendUids)
+                                    FocusSoundscapePlayer.pause()
                                     timerNote = ""
                                     showIntentionEditor = false
                                     Toast.makeText(context, "Session saved", Toast.LENGTH_SHORT).show()
@@ -533,7 +598,11 @@ fun LibraryTabContent(
                             }
 
                             IconButton(
-                                onClick = { StudyTimerController.discard(context, friendUids) },
+                                onClick = {
+                                    performHaptic(HapticFeedbackType.TextHandleMove)
+                                    StudyTimerController.discard(context, friendUids)
+                                    FocusSoundscapePlayer.pause()
+                                },
                                 modifier = Modifier.testTag("library_discard_timer_button")
                             ) {
                                 Icon(
@@ -546,6 +615,44 @@ fun LibraryTabContent(
                     }
                 }
             }
+            }
+        }
+
+        // 2b. Offline Procedural Focus Soundscapes
+        item {
+            FocusSoundscapeCard(
+                selectedSoundscape = settingsState.focusSoundscape,
+                isPlaying = soundscapeState.isPlaying,
+                volume = settingsState.focusSoundscapeVolume,
+                onSelectSoundscape = { mode ->
+                    performHaptic(HapticFeedbackType.TextHandleMove)
+                    if (mode == FocusSoundscape.OFF) {
+                        appPrefs.setFocusSoundscape(FocusSoundscape.OFF)
+                        FocusSoundscapePlayer.stop()
+                    } else if (settingsState.focusSoundscape == mode) {
+                        if (soundscapeState.isPlaying) {
+                            FocusSoundscapePlayer.pause()
+                        } else {
+                            FocusSoundscapePlayer.selectSoundscape(
+                                soundscape = mode,
+                                volume = settingsState.focusSoundscapeVolume,
+                                playImmediately = true
+                            )
+                        }
+                    } else {
+                        appPrefs.setFocusSoundscape(mode)
+                        FocusSoundscapePlayer.selectSoundscape(
+                            soundscape = mode,
+                            volume = settingsState.focusSoundscapeVolume,
+                            playImmediately = true
+                        )
+                    }
+                },
+                onVolumeChange = { newVol ->
+                    appPrefs.setFocusSoundscapeVolume(newVol)
+                    FocusSoundscapePlayer.setVolume(newVol)
+                }
+            )
         }
 
         // 3. Calm Compact AI Study Tools & Logs Bar
@@ -967,12 +1074,12 @@ private fun CandidFriendTile(
             Box(contentAlignment = Alignment.BottomEnd) {
                 UserAvatar(name = status.displayName, avatarKey = status.avatarUrl, size = 46)
                 if (status.studying) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    BreathingPulseDot(
+                        color = MaterialTheme.colorScheme.primary,
+                        isPulsing = true,
+                        dotSize = 9.dp,
+                        borderColor = MaterialTheme.colorScheme.surface,
+                        testTag = "friend_studying_pulse_${status.userId}"
                     )
                 }
             }
@@ -1450,6 +1557,161 @@ private fun QuickLogDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun FocusSoundscapeCard(
+    selectedSoundscape: FocusSoundscape,
+    isPlaying: Boolean,
+    volume: Float,
+    onSelectSoundscape: (FocusSoundscape) -> Unit,
+    onVolumeChange: (Float) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isPlaying) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("focus_soundscape_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (selectedSoundscape == FocusSoundscape.OFF) {
+                            Icons.Default.VolumeOff
+                        } else {
+                            Icons.Default.Waves
+                        },
+                        contentDescription = null,
+                        tint = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Focus Soundscape",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (isPlaying) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        BreathingPulseDot(
+                            color = MaterialTheme.colorScheme.primary,
+                            isPulsing = true,
+                            dotSize = 7.dp,
+                            testTag = "soundscape_playing_pulse"
+                        )
+                    }
+                }
+                Text(
+                    text = when {
+                        selectedSoundscape == FocusSoundscape.OFF -> "Offline studio audio"
+                        isPlaying -> "${selectedSoundscape.subtitle} · Live"
+                        else -> "${selectedSoundscape.subtitle} · Ready"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FocusSoundscape.entries.forEach { mode ->
+                    val isSelected = selectedSoundscape == mode
+                    val activeHighlight = isSelected && (mode == FocusSoundscape.OFF || isPlaying)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = when {
+                            activeHighlight && mode != FocusSoundscape.OFF ->
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                            isSelected -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            else -> MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectSoundscape(mode) }
+                            .testTag("soundscape_chip_${mode.key}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (activeHighlight && mode != FocusSoundscape.OFF) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = selectedSoundscape != FocusSoundscape.OFF) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = "Soundscape Volume",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Slider(
+                        value = volume,
+                        onValueChange = onVolumeChange,
+                        valueRange = 0.1f..1.0f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("soundscape_volume_slider")
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Default.VolumeUp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 private fun categoryIcon(category: String): ImageVector = when (category) {

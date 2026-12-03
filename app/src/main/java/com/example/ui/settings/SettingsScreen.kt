@@ -39,8 +39,10 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -82,6 +84,8 @@ import com.example.data.repository.ChatRepository
 import com.example.service.PulseSyncService
 import com.example.ui.chat.ChatWallpaperPickerSheet
 import com.example.ui.chat.UserAvatar
+import com.example.ui.components.rememberAmbientHaptic
+import com.example.ui.theme.LocalAmbientUiSettings
 import com.example.util.AppCheckDiagnostics
 import com.example.util.NotificationHelper
 import com.example.util.readLocalAppCheckDebugSecret
@@ -127,6 +131,8 @@ fun SettingsScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val performHaptic = rememberAmbientHaptic()
+    val ambientUi = LocalAmbientUiSettings.current
 
     var hasNotificationPermission by remember {
         mutableStateOf(
@@ -295,6 +301,30 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                    SettingToggleRow(
+                        icon = Icons.Default.WbTwilight,
+                        label = "Circadian Ambient Glow",
+                        subtitle = ambientUi.circadianMood?.phase?.label?.let { "Active: $it" } ?: "Subtle time-of-day glow",
+                        checked = settingsState.circadianLightingEnabled,
+                        onCheckedChange = { enabled ->
+                            performHaptic(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            preferences.setCircadianLightingEnabled(enabled)
+                        },
+                        testTag = "toggle_circadian_lighting"
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                    SettingToggleRow(
+                        icon = Icons.Default.TouchApp,
+                        label = "Subtle Tactile Haptics",
+                        subtitle = "Soft feedback on focus timer & presence actions",
+                        checked = settingsState.ambientHapticsEnabled,
+                        onCheckedChange = { enabled ->
+                            preferences.setAmbientHapticsEnabled(enabled)
+                            if (enabled) performHaptic(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        },
+                        testTag = "toggle_ambient_haptics"
+                    )
                 }
             }
 
@@ -493,6 +523,16 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Text(
+                                    text = if (BuildConfig.DEBUG) {
+                                        if (AppCheckDiagnostics.hasInjectedDebugToken) "Verification: Emulator Debug Token"
+                                        else "Verification: Device Debug Token"
+                                    } else {
+                                        "Verification: reCAPTCHA Enterprise"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                         OutlinedButton(
@@ -604,7 +644,8 @@ private fun SettingToggleRow(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    testTag: String
+    testTag: String,
+    subtitle: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -613,10 +654,22 @@ private fun SettingToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f).padding(end = 12.dp)
+        ) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(modifier = Modifier.width(12.dp))
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Column {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
         Switch(
             checked = checked,

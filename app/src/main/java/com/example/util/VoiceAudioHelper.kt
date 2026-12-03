@@ -99,6 +99,7 @@ object VoiceNotePlayer {
         }
         stop()
         MusicClipPlayer.stop()
+        FocusSoundscapePlayer.pause()
 
         try {
             val base64Part = dataUri.substringAfter("base64,", "")

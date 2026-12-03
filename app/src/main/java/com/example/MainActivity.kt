@@ -77,6 +77,7 @@ import com.example.ui.profile.ProfileSetupDialog
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.MusicClipPlayer
+import com.example.util.FocusSoundscapePlayer
 import com.example.util.NotificationHelper
 import com.example.util.VoiceNotePlayer
 import com.example.util.configureAppCheck
@@ -117,7 +118,11 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
-            MyApplicationTheme(darkTheme = darkTheme) {
+            MyApplicationTheme(
+                darkTheme = darkTheme,
+                circadianEnabled = settingsState.circadianLightingEnabled,
+                hapticsEnabled = settingsState.ambientHapticsEnabled
+            ) {
                 PulseChatApp(
                     preferences = preferences,
                     settingsState = settingsState,
@@ -219,6 +224,7 @@ fun PulseChatApp(
                     AppRuntimeState.activeConversationId = null
                     AppRuntimeState.activeCallId = null
                     MusicClipPlayer.stop()
+                    FocusSoundscapePlayer.stop()
                     PulseSyncService.stop(context)
                     val credManager = CredentialManager.create(context)
                     signOutUser(
@@ -298,6 +304,7 @@ fun AuthenticatedChatFlow(
         if (activeCallId != null) {
             MusicClipPlayer.stop()
             VoiceNotePlayer.stop()
+            FocusSoundscapePlayer.pause()
         }
         val activity = context.findActivity() ?: return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -406,6 +413,9 @@ fun AuthenticatedChatFlow(
                 Lifecycle.Event.ON_STOP -> {
                     AppRuntimeState.isAppInForeground = false
                     MusicClipPlayer.stop()
+                    if (!StudyTimerController.timerState.value.isRunning) {
+                        FocusSoundscapePlayer.pause()
+                    }
                     AppRuntimeState.processScope.launch {
                         repository.updatePresence("offline")
                     }
@@ -422,6 +432,7 @@ fun AuthenticatedChatFlow(
             lifecycleOwner.lifecycle.removeObserver(observer)
             AppRuntimeState.isAppInForeground = false
             MusicClipPlayer.stop()
+            FocusSoundscapePlayer.stop()
             AppRuntimeState.processScope.launch { repository.updatePresence("offline") }
         }
     }
@@ -900,6 +911,7 @@ fun AuthenticatedChatFlow(
                             mySubjects = mySubjects,
                             myTodayLogs = myTodayLogs,
                             repository = repository,
+                            preferences = preferences,
                             onOpenConversation = { convId ->
                                 openConversationGuarded(convId)
                             },

@@ -83,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.example.R
 import com.example.data.model.StatusNote
 import com.example.data.model.UserProfile
@@ -90,6 +91,7 @@ import com.example.data.model.isActiveAt
 import com.example.data.music.SongSearchService
 import com.example.data.music.SongTrack
 import com.example.ui.chat.UserAvatar
+import com.example.ui.components.rememberAmbientHaptic
 import com.example.util.MusicClipPlayer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -125,6 +127,7 @@ fun StatusNotesTray(
         activeNotes.filter { it.userId != currentUserId }
     }
     val playbackState by MusicClipPlayer.state.collectAsStateWithLifecycle()
+    val performHaptic = rememberAmbientHaptic()
 
     // Background-prefetch audio clips and warm trending catalog so taps feel instant
     LaunchedEffect(activeNotes) {
@@ -171,6 +174,7 @@ fun StatusNotesTray(
                     onTogglePlay = {
                         val url = myNote?.previewUrl.orEmpty()
                         if (url.isNotBlank()) {
+                            performHaptic(HapticFeedbackType.TextHandleMove)
                             MusicClipPlayer.togglePlay(
                                 previewUrl = url,
                                 trackTitle = myNote?.trackTitle.orEmpty(),
@@ -207,6 +211,7 @@ fun StatusNotesTray(
                     isLoading = isLoadingThis,
                     onClickCard = { onClickFriendNote(note) },
                     onToggleInlinePlay = {
+                        performHaptic(HapticFeedbackType.TextHandleMove)
                         MusicClipPlayer.togglePlay(
                             previewUrl = note.previewUrl,
                             trackTitle = note.trackTitle,

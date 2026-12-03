@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.example.data.model.CallSession
 import com.example.data.model.ChatPrefs
 import com.example.data.model.Conversation
@@ -88,13 +89,19 @@ import com.example.data.model.StudyLog
 import com.example.data.model.StudyStatus
 import com.example.data.model.StudySubject
 import com.example.data.model.UserProfile
+import com.example.data.prefs.AppPreferences
 import com.example.data.repository.ChatRepository
 import com.example.ui.call.CallLogsTabContent
+import com.example.ui.components.BreathingPulseDot
+import com.example.ui.components.rememberAmbientHaptic
 import com.example.ui.library.LibraryTabContent
 import com.example.ui.notes.EditStatusNoteSheet
 import com.example.ui.notes.FriendNotePlayerSheet
 import com.example.ui.notes.StatusNotesTray
 import com.example.ui.settings.sharePulseChatApp
+import com.example.ui.theme.LocalAmbientUiSettings
+import com.example.ui.theme.StatusOnline
+import com.example.ui.theme.ambientCircadianBackdrop
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -119,6 +126,7 @@ fun ConversationListScreen(
     mySubjects: List<StudySubject>,
     myTodayLogs: List<StudyLog>,
     repository: ChatRepository,
+    preferences: AppPreferences? = null,
     onOpenConversation: (String) -> Unit,
     onToggleArchive: (conversationId: String, currentlyArchived: Boolean) -> Unit = { _, _ -> },
     onToggleLock: (conversationId: String, currentlyLocked: Boolean) -> Unit = { _, _ -> },
@@ -128,6 +136,8 @@ fun ConversationListScreen(
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val performHaptic = rememberAmbientHaptic()
+    val ambientUi = LocalAmbientUiSettings.current
     var searchQuery by remember { mutableStateOf("") }
     var showUserSearchDialog by remember { mutableStateOf(false) }
     var searchDialogInitialTab by remember { mutableIntStateOf(0) }
@@ -248,7 +258,7 @@ fun ConversationListScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = Color.Transparent
                 )
             )
         },
@@ -280,7 +290,10 @@ fun ConversationListScreen(
                 )
                 NavigationBarItem(
                     selected = activeHomeTab == 0,
-                    onClick = { onSelectHomeTab(0) },
+                    onClick = {
+                        performHaptic(HapticFeedbackType.TextHandleMove)
+                        onSelectHomeTab(0)
+                    },
                     colors = navItemColors,
                     icon = {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
@@ -290,7 +303,10 @@ fun ConversationListScreen(
                 )
                 NavigationBarItem(
                     selected = activeHomeTab == 1,
-                    onClick = { onSelectHomeTab(1) },
+                    onClick = {
+                        performHaptic(HapticFeedbackType.TextHandleMove)
+                        onSelectHomeTab(1)
+                    },
                     colors = navItemColors,
                     icon = {
                         if (studyingFriendsCount > 0) {
@@ -310,7 +326,10 @@ fun ConversationListScreen(
                 )
                 NavigationBarItem(
                     selected = activeHomeTab == 2,
-                    onClick = { onSelectHomeTab(2) },
+                    onClick = {
+                        performHaptic(HapticFeedbackType.TextHandleMove)
+                        onSelectHomeTab(2)
+                    },
                     colors = navItemColors,
                     icon = {
                         Icon(Icons.Default.Call, contentDescription = "Calls")
@@ -324,6 +343,11 @@ fun ConversationListScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .ambientCircadianBackdrop(
+                    mood = ambientUi.circadianMood,
+                    intensity = 0.85f,
+                    centerYFraction = 0.08f
+                )
                 .padding(paddingValues)
         ) {
             if (activeHomeTab == 0) {
@@ -595,6 +619,7 @@ fun ConversationListScreen(
                         mySubjects = mySubjects,
                         myTodayLogs = myTodayLogs,
                         repository = repository,
+                        preferences = preferences,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -996,6 +1021,7 @@ fun ConversationListItem(
                 .padding(horizontal = 10.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val isPeerOnline = !isGroup && livePeer?.status == "online"
             Box(contentAlignment = Alignment.BottomEnd) {
                 if (isGroup) {
                     Box(
@@ -1009,6 +1035,15 @@ fun ConversationListItem(
                     }
                 } else {
                     UserAvatar(name = displayTitle, avatarKey = avatarKey, size = 50)
+                    if (isPeerOnline) {
+                        BreathingPulseDot(
+                            color = StatusOnline,
+                            isPulsing = true,
+                            dotSize = 9.dp,
+                            borderColor = MaterialTheme.colorScheme.background,
+                            testTag = "peer_online_dot_${conversation.id}"
+                        )
+                    }
                 }
             }
 

@@ -42,6 +42,7 @@ import com.example.ui.ai.StudyBuddyBottomSheet
 import com.example.ui.auth.AuthScreen
 import com.example.util.AppCheckProviderMode
 import com.example.ui.call.CallLogsTabContent
+import com.example.data.model.StudyStatus
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ConversationListScreen
 import com.example.ui.chat.DrawingPadDialog
@@ -49,7 +50,12 @@ import com.example.ui.library.LibraryTabContent
 import com.example.ui.notes.FriendNotePlayerSheet
 import com.example.ui.profile.CompleteProfileScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.theme.CircadianPhase
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.circadianMoodForHour
+import com.example.util.FocusSoundscape
+import com.example.util.FocusSoundscapePlayer
+import com.example.util.FocusSoundscapeSynth
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.Timestamp
@@ -905,5 +911,137 @@ class UiButtonsAndFlowsTest {
 
         composeRule.onNodeWithTag("ai_quiz_retry_button").performClick()
         assertTrue(quizRetried)
+    }
+
+    @Test
+    fun focusSoundscapeSynth_andCircadianMood_produceValidOutputs() {
+        val dsp = FocusSoundscapeSynth.DspState()
+        val buf = ShortArray(1024)
+
+        FocusSoundscapeSynth.fillFrame(FocusSoundscape.OFF, buf, buf.size, 0.5f, dsp, immediateFullGain = true)
+        assertTrue(buf.all { it == 0.toShort() })
+
+        listOf(FocusSoundscape.RAIN, FocusSoundscape.BROWN_NOISE, FocusSoundscape.LOFI_VINYL).forEach { mode ->
+            val modeDsp = FocusSoundscapeSynth.DspState()
+            FocusSoundscapeSynth.fillFrame(mode, buf, buf.size, 0.55f, modeDsp, immediateFullGain = true)
+            val hasSignal = buf.any { it != 0.toShort() }
+            assertTrue("${mode.key} should produce non-zero procedural audio", hasSignal)
+        }
+
+        val dawn = circadianMoodForHour(6, isDarkTheme = true)
+        val day = circadianMoodForHour(13, isDarkTheme = true)
+        val dusk = circadianMoodForHour(18, isDarkTheme = true)
+        val night = circadianMoodForHour(23, isDarkTheme = true)
+
+        assertEquals(CircadianPhase.DAWN, dawn.phase)
+        assertEquals(CircadianPhase.DAYLIGHT, day.phase)
+        assertEquals(CircadianPhase.DUSK, dusk.phase)
+        assertEquals(CircadianPhase.NIGHT, night.phase)
+        assertTrue(dawn.primaryGlow != night.primaryGlow)
+        assertTrue(day.primaryGlow != dusk.primaryGlow)
+    }
+
+    @Test
+    fun focusStudio_soundscapesCircadianAndBreathingPulseWork() {
+        FocusSoundscapePlayer.stop()
+        preferences.setFocusSoundscape(FocusSoundscape.OFF)
+        preferences.setCircadianLightingEnabled(true)
+
+        val friendStudying = StudyStatus(
+            userId = "uid_friend_focus",
+            displayName = "Riya",
+            username = "riya",
+            studying = true,
+            currentSubject = "Calculus",
+            sessionStartedAtMs = System.currentTimeMillis() - 120_000L
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme(circadianEnabled = true, hapticsEnabled = true) {
+                LibraryTabContent(
+                    currentUserId = "uid_me",
+                    friendUids = listOf("uid_friend_focus"),
+                    studyStatuses = listOf(friendStudying),
+                    mySubjects = listOf(StudySubject(id = "sub_1", name = "Math", category = "study")),
+                    myTodayLogs = emptyList(),
+                    repository = repository,
+                    preferences = preferences
+                )
+            }
+        }
+
+        // Circadian badge and active friends breathing pulse indicator are displayed
+        composeRule.onNodeWithTag("library_circadian_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_friends_focusing_pulse", useUnmergedTree = true).assertIsDisplayed()
+
+        // Scroll to Soundscape card and select Rain
+        composeRule.onNodeWithTag("library_list")
+            .performScrollToNode(hasTestTag("focus_soundscape_card"))
+        composeRule.onNodeWithTag("soundscape_chip_rain").performClick()
+
+        assertEquals(FocusSoundscape.RAIN, preferences.settings.value.focusSoundscape)
+        assertTrue(FocusSoundscapePlayer.state.value.isPlaying)
+        composeRule.onNodeWithTag("soundscape_volume_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("soundscape_playing_pulse", useUnmergedTree = true).assertIsDisplayed()
+
+        // Turn Off soundscape
+        composeRule.onNodeWithTag("soundscape_chip_off").performClick()
+        assertEquals(FocusSoundscape.OFF, preferences.settings.value.focusSoundscape)
+        composeRule.onNodeWithTag("soundscape_volume_slider").assertDoesNotExist()
+        FocusSoundscapePlayer.stop()
+    }
+
+    @Test
+    fun settingsAndPeerPresence_ambientTogglesAndOnlinePulseWork() {
+        preferences.setCircadianLightingEnabled(true)
+        preferences.setAmbientHapticsEnabled(true)
+
+        val me = UserProfile(userId = "uid_me", username = "naman", displayName = "Naman")
+        val onlineAlex = UserProfile(userId = "uid_alex", username = "alex", displayName = "Alex", status = "online")
+        val conv = Conversation(
+            id = "dm_online_1",
+            type = "direct",
+            participants = listOf("uid_me", "uid_alex"),
+            participantNames = mapOf("uid_me" to "Naman", "uid_alex" to "Alex"),
+            lastMessage = "Focus session?",
+            lastMessageSenderId = "uid_alex",
+            lastMessageReadBy = listOf("uid_me"),
+            lastMessageTimestamp = Timestamp.now()
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                ConversationListScreen(
+                    currentUserId = "uid_me",
+                    currentProfile = me,
+                    conversations = listOf(conv),
+                    peerProfiles = mapOf("uid_alex" to onlineAlex),
+                    incomingRequests = emptyList(),
+                    activeHomeTab = 0,
+                    onSelectHomeTab = {},
+                    friendUids = listOf("uid_alex"),
+                    studyStatuses = emptyList(),
+                    mySubjects = emptyList(),
+                    myTodayLogs = emptyList(),
+                    repository = repository,
+                    preferences = preferences,
+                    onOpenConversation = {},
+                    onEditProfile = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+
+        // Online peer displays breathing pulse dot on avatar
+        composeRule.onNodeWithTag("conversation_list_lazy")
+            .performScrollToNode(hasTestTag("conversation_item_dm_online_1"))
+        composeRule.onNodeWithTag("peer_online_dot_dm_online_1", useUnmergedTree = true).assertIsDisplayed()
+
+        // Toggle preferences directly and confirm persistence
+        preferences.setCircadianLightingEnabled(false)
+        preferences.setAmbientHapticsEnabled(false)
+        val reloaded = AppPreferences(context).settings.value
+        assertEquals(false, reloaded.circadianLightingEnabled)
+        assertEquals(false, reloaded.ambientHapticsEnabled)
     }
 }

@@ -137,10 +137,13 @@ import com.example.data.prefs.ChatWallpaper
 import com.example.data.repository.ChatRepository
 import com.example.ui.ai.ChatSummaryBottomSheet
 import com.example.ui.ai.SmartReplyAiBar
+import com.example.ui.components.BreathingPulseDot
+import com.example.ui.components.rememberAmbientHaptic
 import com.example.ui.theme.BubbleIncomingDark
 import com.example.ui.theme.BubbleIncomingLight
 import com.example.ui.theme.BubbleOutgoingDark
 import com.example.ui.theme.BubbleOutgoingLight
+import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.TickReadColor
 import com.example.service.AppRuntimeState
 import com.example.util.MediaUtils
@@ -180,6 +183,7 @@ fun ChatScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val performHaptic = rememberAmbientHaptic()
 
     var textInput by remember { mutableStateOf("") }
     var replyingToMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -468,11 +472,22 @@ fun ChatScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = peerPresenceLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isOtherTyping || isPeerOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isPeerOnline) {
+                                    BreathingPulseDot(
+                                        color = StatusOnline,
+                                        isPulsing = true,
+                                        dotSize = 6.dp,
+                                        testTag = "chat_peer_online_pulse"
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = peerPresenceLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isOtherTyping || isPeerOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 },
@@ -908,6 +923,7 @@ fun ChatScreen(
                                     val cleanText = textInput.trim()
                                     if (cleanText.isBlank()) return@IconButton
 
+                                    performHaptic(HapticFeedbackType.TextHandleMove)
                                     val reply = replyingToMessage
                                     val participantsSnapshot = conversation?.participants
                                     // Clear input immediately for snappy WhatsApp-like feel
