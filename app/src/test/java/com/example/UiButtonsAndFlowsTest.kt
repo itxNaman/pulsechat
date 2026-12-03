@@ -29,14 +29,18 @@ import com.example.ota.OtaDownloadState
 import com.example.ota.ReleaseAdminConfig
 import com.example.ota.UpdateAvailableDialog
 import com.example.ai.AiTextUiState
+import com.example.ai.PulseAiViewModel
+import com.example.ai.SmartReplyUiState
 import com.example.ai.StudyQuizQuestion
 import com.example.ai.StudyQuizUiState
 import com.example.data.model.StatusNote
 import com.example.data.model.StudySubject
 import com.example.data.model.isActiveAt
 import com.example.data.music.SongSearchService
+import com.example.ui.ai.SmartReplyAiBar
 import com.example.ui.ai.StudyBuddyBottomSheet
 import com.example.ui.auth.AuthScreen
+import com.example.util.AppCheckProviderMode
 import com.example.ui.call.CallLogsTabContent
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ConversationListScreen
@@ -838,5 +842,68 @@ class UiButtonsAndFlowsTest {
         composeRule.onNodeWithTag("friend_note_play_toggle").assertIsDisplayed().assertIsEnabled()
         composeRule.onNodeWithTag("friend_note_reply_button").assertIsDisplayed().performClick()
         assertEquals("uid_alex", repliedUid)
+    }
+
+    @Test
+    fun aiErrorStates_surfaceDiagnosticDetailsAndRetryActions() {
+        val debugDeviceErr = PulseAiViewModel.formatReadableAiError(
+            e = RuntimeException("HTTP 403 Firebase App Check token is invalid."),
+            defaultMsg = "Failed",
+            isDebugBuild = true,
+            hasInjectedDebugToken = false,
+            providerMode = AppCheckProviderMode.DEBUG_LOCAL_SECRET,
+            lastTokenError = null
+        )
+        assertTrue(debugDeviceErr.contains("Debug APK"))
+        assertTrue(debugDeviceErr.contains("403"))
+
+        val releaseRecaptchaErr = PulseAiViewModel.formatReadableAiError(
+            e = RuntimeException("reCAPTCHA Enterprise attestation failed: NETWORK_ERROR"),
+            defaultMsg = "Failed",
+            isDebugBuild = false,
+            hasInjectedDebugToken = false,
+            providerMode = AppCheckProviderMode.RECAPTCHA_ENTERPRISE,
+            lastTokenError = "NETWORK_ERROR"
+        )
+        assertTrue(releaseRecaptchaErr.contains("App Check verification failed"))
+        assertTrue(releaseRecaptchaErr.contains("NETWORK_ERROR"))
+
+        var smartReplyRetried = false
+        var quizRetried = false
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                androidx.compose.foundation.layout.Column {
+                    SmartReplyAiBar(
+                        hasDraftText = false,
+                        smartReplyState = SmartReplyUiState.Error(releaseRecaptchaErr),
+                        polishDraftState = AiTextUiState.Idle,
+                        onRequestSmartReplies = { smartReplyRetried = true },
+                        onSelectReply = {},
+                        onDismissSmartReplies = {},
+                        onRequestPolishDraft = {},
+                        onDismissPolishError = {}
+                    )
+                    StudyBuddyBottomSheet(
+                        initialTab = 1,
+                        subjectName = "Physics",
+                        category = "study",
+                        turns = emptyList(),
+                        tutorState = AiTextUiState.Idle,
+                        quizState = StudyQuizUiState.Error(debugDeviceErr),
+                        onAskBuddy = { _, _ -> },
+                        onClearTutorChat = {},
+                        onGenerateQuiz = { quizRetried = true },
+                        onDismiss = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("smart_reply_retry_button").performClick()
+        assertTrue(smartReplyRetried)
+
+        composeRule.onNodeWithTag("ai_quiz_retry_button").performClick()
+        assertTrue(quizRetried)
     }
 }

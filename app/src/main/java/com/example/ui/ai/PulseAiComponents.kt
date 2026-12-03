@@ -338,31 +338,48 @@ fun SmartReplyAiBar(
         }
 
         AnimatedVisibility(visible = smartReplyState is SmartReplyUiState.Error || polishDraftState is AiTextUiState.Error) {
+            val isSmartReplyErr = smartReplyState is SmartReplyUiState.Error
             val errMsg = (smartReplyState as? SmartReplyUiState.Error)?.message
                 ?: (polishDraftState as? AiTextUiState.Error)?.message
                 ?: ""
             if (errMsg.isNotBlank()) {
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 ) {
-                    Text(
-                        text = errMsg,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = {
-                            onDismissSmartReplies()
-                            onDismissPolishError()
-                        },
-                        modifier = Modifier.size(28.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Dismiss error", modifier = Modifier.size(14.dp))
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                if (isSmartReplyErr) onRequestSmartReplies() else onRequestPolishDraft()
+                            },
+                            modifier = Modifier.testTag("smart_reply_retry_button")
+                        ) {
+                            Text("Retry")
+                        }
+                        IconButton(
+                            onClick = {
+                                onDismissSmartReplies()
+                                onDismissPolishError()
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss error", modifier = Modifier.size(14.dp))
+                        }
                     }
                 }
             }
@@ -657,18 +674,31 @@ fun StudyBuddyBottomSheet(
                             }
                         }
                     } else if (tutorState is AiTextUiState.Error) {
+                        val lastUserTurn = turns.lastOrNull { it.isUser }
                         item {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = tutorState.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(12.dp)
-                                )
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = tutorState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    if (lastUserTurn != null) {
+                                        TextButton(
+                                            onClick = { onAskBuddy(lastUserTurn.text, null) },
+                                            modifier = Modifier.testTag("ai_tutor_retry_button")
+                                        ) {
+                                            Text("Retry")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -844,12 +874,25 @@ fun StudyBuddyBottomSheet(
                                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = quizState.message,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(16.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = quizState.message,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                selectedAnswers.clear()
+                                                onGenerateQuiz(quizTopicInput.trim())
+                                            },
+                                            modifier = Modifier.testTag("ai_quiz_retry_button")
+                                        ) {
+                                            Text("Retry Quiz")
+                                        }
+                                    }
                                 }
                             }
                         }

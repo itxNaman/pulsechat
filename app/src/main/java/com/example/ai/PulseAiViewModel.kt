@@ -7,7 +7,11 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.model.ChatMessage
+import com.example.util.AppCheckDiagnostics
+import com.example.util.AppCheckProviderMode
+import com.example.util.ensureAppCheckTokenReady
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -19,7 +23,6 @@ import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
-import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -30,7 +33,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -211,9 +213,20 @@ class PulseAiViewModel : ViewModel() {
         _studyBuddyState.value = AiTextUiState.Idle
     }
 
+    private class AppCheckAttestationException(
+        message: String,
+        cause: Throwable? = null
+    ) : Exception(message, cause)
+
     private fun isTokenAttestationError(e: Throwable): Boolean {
+        if (e is AppCheckAttestationException) return true
         val msg = e.message.orEmpty().lowercase()
-        return "app check" in msg || "appcheck" in msg || "invalid token" in msg || "attestation" in msg
+        return "app check" in msg ||
+            "appcheck" in msg ||
+            "invalid token" in msg ||
+            "attestation" in msg ||
+            "recaptcha" in msg ||
+            Regex("\\b403\\b").containsMatchIn(msg)
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -232,6 +245,20 @@ class PulseAiViewModel : ViewModel() {
             TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in msg }
     }
 
+    private suspend fun ensureFreshAppCheckBeforeInference() {
+        val initial = ensureAppCheckTokenReady(forceRefresh = false)
+        if (initial.isSuccess) return
+        delay(350L)
+        val refreshed = ensureAppCheckTokenReady(forceRefresh = true)
+        if (refreshed.isFailure) {
+            val cause = refreshed.exceptionOrNull()
+            val detail = cause?.localizedMessage
+                ?: AppCheckDiagnostics.lastTokenError
+                ?: "App Check token could not be obtained."
+            throw AppCheckAttestationException(detail, cause)
+        }
+    }
+
     private suspend fun <T> executeWithFreshTokenRetry(
         model: GenerativeModel,
         timeoutMs: Long,
@@ -244,10 +271,17 @@ class PulseAiViewModel : ViewModel() {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (isTokenAttestationError(e)) {
+            if (e !is AppCheckAttestationException && isTokenAttestationError(e)) {
                 Log.w(TAG, "Detected App Check token error; forcing one-time token refresh and retry", e)
-                runCatching { FirebaseAppCheck.getInstance().getAppCheckToken(true).await() }
-                delay(250L)
+                val refreshed = ensureAppCheckTokenReady(forceRefresh = true)
+                if (refreshed.isFailure) {
+                    val cause = refreshed.exceptionOrNull()
+                    throw AppCheckAttestationException(
+                        cause?.localizedMessage ?: e.localizedMessage ?: "App Check token refresh failed",
+                        cause ?: e
+                    )
+                }
+                delay(300L)
                 withTimeout(timeoutMs) { block(model) }
             } else {
                 throw e
@@ -260,6 +294,7 @@ class PulseAiViewModel : ViewModel() {
         fallback: GenerativeModel,
         block: suspend (GenerativeModel) -> T
     ): T {
+        ensureFreshAppCheckBeforeInference()
         try {
             return executeWithFreshTokenRetry(primary, PRIMARY_TIMEOUT_MS, block)
         } catch (e: TimeoutCancellationException) {
@@ -278,18 +313,15 @@ class PulseAiViewModel : ViewModel() {
         return executeWithFreshTokenRetry(fallback, FALLBACK_TIMEOUT_MS, block)
     }
 
-    private fun readableAiError(e: Exception, defaultMsg: String): String {
-        val raw = e.localizedMessage.orEmpty()
-        val low = raw.lowercase()
-        return when {
-            isTokenAttestationError(e) || "403" in low ->
-                "App verification token couldn't be validated on this build. Check your connection and tap Retry."
-            TRANSIENT_SERVER_ERROR_PHRASES.any { it in low } || "503" in low || "429" in low ->
-                "AI servers are busy right now. Please tap to try again in a few seconds."
-            raw.isNotBlank() -> raw
-            else -> defaultMsg
-        }
-    }
+    private fun readableAiError(e: Exception, defaultMsg: String): String =
+        formatReadableAiError(
+            e = e,
+            defaultMsg = defaultMsg,
+            isDebugBuild = BuildConfig.DEBUG,
+            hasInjectedDebugToken = AppCheckDiagnostics.hasInjectedDebugToken,
+            providerMode = AppCheckDiagnostics.providerMode,
+            lastTokenError = AppCheckDiagnostics.lastTokenError
+        )
 
     fun summarizeChat(
         messages: List<ChatMessage>,
@@ -687,6 +719,53 @@ class PulseAiViewModel : ViewModel() {
             } catch (e: Exception) {
                 Result.failure(e)
             }
+        }
+
+        internal fun formatReadableAiError(
+            e: Exception,
+            defaultMsg: String,
+            isDebugBuild: Boolean,
+            hasInjectedDebugToken: Boolean,
+            providerMode: AppCheckProviderMode,
+            lastTokenError: String?
+        ): String {
+            val raw = (e.localizedMessage ?: e.message).orEmpty().trim()
+            val low = raw.lowercase()
+            val isTokenErr = "app check" in low ||
+                "appcheck" in low ||
+                "invalid token" in low ||
+                "attestation" in low ||
+                "recaptcha" in low ||
+                Regex("\\b403\\b").containsMatchIn(low)
+
+            if (isTokenErr) {
+                val detail = (raw.ifBlank { lastTokenError.orEmpty() }).take(140)
+                return when {
+                    isDebugBuild && !hasInjectedDebugToken -> {
+                        val suffix = if (detail.isNotBlank()) " ($detail)" else ""
+                        "Debug APK isn't authorized for App Check on a physical device$suffix. Install the signed Release APK or copy your Debug Token in Settings > About."
+                    }
+                    providerMode == AppCheckProviderMode.MISSING_SITE_KEY ->
+                        "Release App Check key (recaptcha_site_key) is missing from this build."
+                    !isDebugBuild -> {
+                        val suffix = if (detail.isNotBlank()) " ($detail)" else ""
+                        "App Check verification failed$suffix. Check internet & Google Play Services, then tap Retry."
+                    }
+                    else -> {
+                        val suffix = if (detail.isNotBlank()) " ($detail)" else ""
+                        "App Check token validation failed$suffix. Check your connection and tap Retry."
+                    }
+                }
+            }
+
+            if (TRANSIENT_SERVER_ERROR_PHRASES.any { it in low } ||
+                Regex("\\b(?:429|503|504)\\b").containsMatchIn(low)
+            ) {
+                val suffix = if (raw.isNotBlank()) " (${raw.take(100)})" else ""
+                return "AI servers are temporarily busy$suffix. Tap Retry in a few seconds."
+            }
+
+            return raw.ifBlank { defaultMsg }
         }
     }
 }

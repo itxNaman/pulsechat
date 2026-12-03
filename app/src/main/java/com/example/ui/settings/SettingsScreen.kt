@@ -1,6 +1,8 @@
 package com.example.ui.settings
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -80,7 +82,9 @@ import com.example.data.repository.ChatRepository
 import com.example.service.PulseSyncService
 import com.example.ui.chat.ChatWallpaperPickerSheet
 import com.example.ui.chat.UserAvatar
+import com.example.util.AppCheckDiagnostics
 import com.example.util.NotificationHelper
+import com.example.util.readLocalAppCheckDebugSecret
 import kotlinx.coroutines.launch
 
 const val PULSECHAT_SHARE_URL = "https://ais-pre-t6zp2idwwjey2a7lqnjom7-259889976799.asia-east1.run.app"
@@ -485,7 +489,7 @@ fun SettingsScreen(
                             Column {
                                 Text("PulseChat", fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                    text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • ${if (BuildConfig.DEBUG) "Debug" else "Release"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -498,6 +502,28 @@ fun SettingsScreen(
                             Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Sign Out")
+                        }
+                    }
+
+                    if (BuildConfig.DEBUG && !AppCheckDiagnostics.hasInjectedDebugToken) {
+                        val localSecret = remember(context) { readLocalAppCheckDebugSecret(context) }
+                        if (!localSecret.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", localSecret))
+                                    Toast.makeText(context, "Copied device App Check debug token", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_copy_debug_token")
+                            ) {
+                                Text(
+                                    text = "Copy Debug App Check Token (${localSecret.take(8)}…)",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
                         }
                     }
 
