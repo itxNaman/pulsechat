@@ -73,6 +73,7 @@ data class Conversation(
     val adminIds: List<String> = emptyList(),
     val lastMessage: String = "",
     val lastMessageSenderId: String = "",
+    val lastMessageReadBy: List<String> = emptyList(),
     @ServerTimestamp val lastMessageTimestamp: Timestamp? = null,
     val typingUsers: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,

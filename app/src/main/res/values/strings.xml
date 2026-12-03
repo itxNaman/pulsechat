@@ -5,10 +5,10 @@
     <string name="ai_smart_replies">Smart Replies</string>
     <string name="ai_polish_draft">Polish Draft</string>
     <string name="ai_study_buddy_title">AI Study Buddy</string>
-    <string name="notes_your_note_label">Your note</string>
-    <string name="notes_leave_note_hint">Add a 24h note or song clip</string>
-    <string name="notes_editor_title">Share a Note &amp; Song</string>
-    <string name="notes_share_button">Share Note (24h)</string>
+    <string name="notes_your_note_label">Your Vibe</string>
+    <string name="notes_leave_note_hint">Add a 24h vibe or song clip</string>
+    <string name="notes_editor_title">Share a Sound Vibe</string>
+    <string name="notes_share_button">Share Vibe (24h)</string>
     <string name="notes_clear_button">Clear</string>
     <string name="notes_reply_in_chat">Reply in Chat</string>
 </resources>

@@ -1,8 +1,12 @@
 package com.example.ui.notes
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +33,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -44,6 +49,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -67,17 +73,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
@@ -92,11 +95,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val QUICK_SONG_CHIPS = listOf(
+    "Lo-Fi Chill",
+    "Ambient Focus",
     "Arijit Singh",
     "The Weeknd",
-    "Lo-Fi Chill",
     "AP Dhillon",
-    "Taylor Swift",
     "Bollywood Hits"
 )
 
@@ -110,6 +113,7 @@ fun StatusNotesTray(
     onClickFriendNote: (StatusNote) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val nowMs = remember(statusNotes) { System.currentTimeMillis() }
     val activeNotes = remember(statusNotes, nowMs) {
         statusNotes.filter { it.isActiveAt(nowMs) }
@@ -122,30 +126,59 @@ fun StatusNotesTray(
     }
     val playbackState by MusicClipPlayer.state.collectAsStateWithLifecycle()
 
+    // Background-prefetch audio clips and warm trending catalog so taps feel instant
+    LaunchedEffect(activeNotes) {
+        activeNotes
+            .map { it.previewUrl }
+            .filter { it.startsWith("https://") }
+            .distinct()
+            .take(8)
+            .forEach { url ->
+                MusicClipPlayer.prefetchClip(context, url)
+            }
+        SongSearchService.warmDefaultCatalog()
+    }
+
+    val activeNoteForBar = remember(activeNotes, playbackState.activeUrl) {
+        val url = playbackState.activeUrl ?: return@remember null
+        activeNotes.firstOrNull { it.previewUrl == url }
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("notes_tray"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             item(key = "my_note_bubble") {
                 val isPlayingMine = myNote?.previewUrl?.isNotBlank() == true &&
                     playbackState.activeUrl == myNote.previewUrl &&
                     playbackState.isPlaying
-                NoteAvatarBubble(
-                    label = stringResource(R.string.notes_your_note_label),
+                val isLoadingMine = myNote?.previewUrl?.isNotBlank() == true &&
+                    playbackState.activeUrl == myNote.previewUrl &&
+                    playbackState.isLoading
+
+                OwnVibeCapsule(
                     displayName = currentProfile?.displayName?.ifBlank { "You" } ?: "You",
                     avatarKey = currentProfile?.avatarUrl.orEmpty(),
-                    noteText = myNote?.noteText.orEmpty(),
-                    trackTitle = myNote?.trackTitle.orEmpty(),
-                    artistName = myNote?.artistName.orEmpty(),
-                    artworkUrl = myNote?.artworkUrl.orEmpty(),
-                    hasActiveNote = myNote != null,
-                    isOwnBubble = true,
+                    myNote = myNote,
                     isPlaying = isPlayingMine,
-                    onClick = { onClickMyNote(myNote) },
+                    isLoading = isLoadingMine,
+                    onOpenEditor = { onClickMyNote(myNote) },
+                    onTogglePlay = {
+                        val url = myNote?.previewUrl.orEmpty()
+                        if (url.isNotBlank()) {
+                            MusicClipPlayer.togglePlay(
+                                previewUrl = url,
+                                trackTitle = myNote?.trackTitle.orEmpty(),
+                                loop = true,
+                                context = context
+                            )
+                        }
+                    },
                     modifier = Modifier.testTag("my_note_bubble")
                 )
             }
@@ -158,230 +191,335 @@ fun StatusNotesTray(
                 val isPlayingThis = note.previewUrl.isNotBlank() &&
                     playbackState.activeUrl == note.previewUrl &&
                     playbackState.isPlaying
-                NoteAvatarBubble(
-                    label = name.substringBefore(" "),
-                    displayName = name,
+                val isLoadingThis = note.previewUrl.isNotBlank() &&
+                    playbackState.activeUrl == note.previewUrl &&
+                    playbackState.isLoading
+
+                SoundVibeCapsule(
+                    friendName = name,
                     avatarKey = avatar,
                     noteText = note.noteText,
                     trackTitle = note.trackTitle,
                     artistName = note.artistName,
                     artworkUrl = note.artworkUrl,
-                    hasActiveNote = true,
-                    isOwnBubble = false,
+                    hasAudio = note.previewUrl.startsWith("https://"),
                     isPlaying = isPlayingThis,
-                    onClick = { onClickFriendNote(note) },
+                    isLoading = isLoadingThis,
+                    onClickCard = { onClickFriendNote(note) },
+                    onToggleInlinePlay = {
+                        MusicClipPlayer.togglePlay(
+                            previewUrl = note.previewUrl,
+                            trackTitle = note.trackTitle,
+                            loop = true,
+                            context = context
+                        )
+                    },
+                    userId = note.userId,
                     modifier = Modifier.testTag("friend_note_bubble_${note.userId}")
                 )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = activeNoteForBar != null && (playbackState.isPlaying || playbackState.isLoading),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            val activeNote = activeNoteForBar ?: return@AnimatedVisibility
+            val progress = if (playbackState.durationMs > 0L) {
+                (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            val ownerName = if (activeNote.userId == currentUserId) {
+                "Your Vibe"
+            } else {
+                peerProfiles[activeNote.userId]?.displayName?.ifBlank { null }
+                    ?: activeNote.displayName.ifBlank { "Friend" }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("notes_mini_player")
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeNote.trackTitle.ifBlank { "Playing clip" },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    ownerName,
+                                    activeNote.artistName.takeIf { it.isNotBlank() }
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (activeNote.userId != currentUserId) {
+                            TextButton(
+                                onClick = { onClickFriendNote(activeNote) },
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Text("Open")
+                            }
+                        }
+                        IconButton(
+                            onClick = { MusicClipPlayer.stop() },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Stop playback",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun NoteAvatarBubble(
-    label: String,
+private fun OwnVibeCapsule(
     displayName: String,
+    avatarKey: String,
+    myNote: StatusNote?,
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    onOpenEditor: () -> Unit,
+    onTogglePlay: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (myNote == null) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            ),
+            modifier = modifier
+                .height(64.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .clickable(onClick = onOpenEditor)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    UserAvatar(name = displayName, avatarKey = avatarKey, size = 38)
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.size(16.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.padding(end = 4.dp)) {
+                    Text(
+                        text = stringResource(R.string.notes_your_note_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Drop a vibe or song",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    } else {
+        SoundVibeCapsule(
+            friendName = "Your Vibe",
+            avatarKey = avatarKey,
+            noteText = myNote.noteText,
+            trackTitle = myNote.trackTitle,
+            artistName = myNote.artistName,
+            artworkUrl = myNote.artworkUrl,
+            hasAudio = myNote.previewUrl.startsWith("https://"),
+            isPlaying = isPlaying,
+            isLoading = isLoading,
+            onClickCard = onOpenEditor,
+            onToggleInlinePlay = onTogglePlay,
+            userId = myNote.userId,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun SoundVibeCapsule(
+    friendName: String,
     avatarKey: String,
     noteText: String,
     trackTitle: String,
     artistName: String,
     artworkUrl: String,
-    hasActiveNote: Boolean,
-    isOwnBubble: Boolean,
+    hasAudio: Boolean,
     isPlaying: Boolean,
-    onClick: () -> Unit,
+    isLoading: Boolean,
+    onClickCard: () -> Unit,
+    onToggleInlinePlay: () -> Unit,
+    userId: String,
     modifier: Modifier = Modifier
 ) {
-    val hasMusic = trackTitle.isNotBlank()
-    val ringBrush = remember(hasMusic, isPlaying, hasActiveNote) {
-        if (hasMusic || isPlaying) {
-            Brush.linearGradient(
-                colors = listOf(Color(0xFF00C853), Color(0xFF00B0FF), Color(0xFFE040FB))
+    val borderBrush = if (isPlaying) {
+        Brush.linearGradient(
+            listOf(
+                MaterialTheme.colorScheme.primary,
+                MaterialTheme.colorScheme.secondary
             )
-        } else {
-            null
-        }
-    }
+        )
+    } else null
 
-    Column(
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = if (isPlaying) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = if (borderBrush != null) {
+            BorderStroke(1.5.dp, borderBrush)
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f))
+        },
         modifier = modifier
-            .width(94.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .width(214.dp)
+            .height(64.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClickCard)
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .width(92.dp)
-                .height(98.dp),
-            contentAlignment = Alignment.BottomCenter
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Avatar with optional gradient music ring
+            // Left visual: Square album cover or UserAvatar
             Box(
                 modifier = Modifier
-                    .padding(bottom = 2.dp)
-                    .size(64.dp)
-                    .then(
-                        if (ringBrush != null) {
-                            Modifier
-                                .border(width = 2.5.dp, brush = ringBrush, shape = CircleShape)
-                                .padding(4.dp)
-                        } else {
-                            Modifier.padding(2.dp)
-                        }
-                    ),
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center
             ) {
-                UserAvatar(
-                    name = displayName,
-                    avatarKey = avatarKey,
-                    size = 56
-                )
-            }
-
-            // Bottom-right badge: album art thumbnail or + badge
-            if (artworkUrl.isNotBlank()) {
-                Surface(
-                    shape = CircleShape,
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
-                    shadowElevation = 3.dp,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 10.dp, bottom = 2.dp)
-                        .size(22.dp)
-                ) {
+                if (artworkUrl.isNotBlank()) {
                     AsyncImage(
                         model = artworkUrl,
                         contentDescription = trackTitle,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.clip(CircleShape)
+                        modifier = Modifier.matchParentSize()
+                    )
+                } else {
+                    UserAvatar(name = friendName, avatarKey = avatarKey, size = 44)
+                }
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = friendName.substringBefore(" "),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = when {
+                    trackTitle.isNotBlank() && noteText.isNotBlank() -> "$noteText · ♫ $trackTitle"
+                    trackTitle.isNotBlank() -> listOf(trackTitle, artistName).filter { it.isNotBlank() }.joinToString(" · ")
+                    else -> noteText
+                }
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else if (isOwnBubble && !hasActiveNote) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
+            }
+
+            if (hasAudio) {
+                IconButton(
+                    onClick = onToggleInlinePlay,
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = if (isPlaying) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        },
+                        contentColor = if (isPlaying) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    ),
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 10.dp, bottom = 2.dp)
-                        .size(22.dp)
+                        .size(40.dp)
+                        .testTag("friend_note_inline_play_$userId")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
                         Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = stringResource(R.string.notes_leave_note_hint),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(14.dp)
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause vibe" else "Play vibe",
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
-
-            // Floating Instagram-style thought bubble overlapping top of avatar
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (hasActiveNote) {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                },
-                tonalElevation = if (hasActiveNote) 4.dp else 1.dp,
-                shadowElevation = if (hasActiveNote) 3.dp else 1.dp,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isPlaying) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    }
-                ),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .zIndex(1f)
-                    .width(90.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (!hasActiveNote) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = "Note / Song",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else {
-                        if (noteText.isNotBlank()) {
-                            Text(
-                                text = noteText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 11.sp,
-                                lineHeight = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                                maxLines = if (hasMusic) 1 else 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (hasMusic) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.MusicNote,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Text(
-                                    text = if (artistName.isNotBlank() && noteText.isBlank()) {
-                                        "$trackTitle · $artistName"
-                                    } else {
-                                        trackTitle
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
-
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = if (isPlaying || hasActiveNote) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -394,6 +532,7 @@ fun EditStatusNoteSheet(
     onSave: suspend (noteText: String, track: SongTrack?) -> Result<Unit>,
     onClear: suspend () -> Result<Unit>
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
 
@@ -415,7 +554,7 @@ fun EditStatusNoteSheet(
         )
     }
     var songQuery by rememberSaveable { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<SongTrack>>(emptyList()) }
+    var searchResults by remember { mutableStateOf(SongSearchService.getDefaultCachedTracks()) }
     var isSearching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var hasSearched by remember { mutableStateOf(false) }
@@ -424,10 +563,36 @@ fun EditStatusNoteSheet(
     var saveError by remember { mutableStateOf<String?>(null) }
     val playbackState by MusicClipPlayer.state.collectAsStateWithLifecycle()
 
-    fun runSearch(query: String) {
+    var lastSearchedQuery by remember { mutableStateOf("") }
+    var searchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    fun prefetchTopTracks(tracks: List<SongTrack>) {
+        tracks.take(5).forEach { track ->
+            MusicClipPlayer.prefetchClip(context, track.previewUrl)
+        }
+    }
+
+    fun runSearch(query: String, force: Boolean = false) {
         val clean = query.trim()
         if (clean.isBlank()) return
-        scope.launch {
+        if (!force && clean.equals(lastSearchedQuery, ignoreCase = true) && hasSearched) return
+
+        // Show instant cached match immediately without showing loading spinner
+        val cached = SongSearchService.getCachedSongs(clean)
+        if (cached != null) {
+            searchJob?.cancel()
+            lastSearchedQuery = clean
+            searchResults = cached
+            searchError = null
+            isSearching = false
+            hasSearched = true
+            prefetchTopTracks(cached)
+            return
+        }
+
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            lastSearchedQuery = clean
             isSearching = true
             searchError = null
             hasSearched = true
@@ -435,6 +600,7 @@ fun EditStatusNoteSheet(
                 onSuccess = { tracks ->
                     searchResults = tracks
                     isSearching = false
+                    prefetchTopTracks(tracks)
                 },
                 onFailure = { err ->
                     searchResults = emptyList()
@@ -445,29 +611,36 @@ fun EditStatusNoteSheet(
         }
     }
 
+    // Load default trending catalog on sheet open if nothing loaded yet
+    LaunchedEffect(Unit) {
+        if (searchResults.isEmpty()) {
+            val warmed = SongSearchService.warmDefaultCatalog()
+            if (songQuery.isBlank() && warmed.isNotEmpty()) {
+                searchResults = warmed
+                prefetchTopTracks(warmed)
+            }
+        } else {
+            prefetchTopTracks(searchResults)
+        }
+    }
+
     // Debounced auto-search while typing >= 2 chars
     LaunchedEffect(songQuery) {
         val trimmed = songQuery.trim()
+        if (trimmed.isBlank()) {
+            val defaultCatalog = SongSearchService.getDefaultCachedTracks()
+            if (defaultCatalog.isNotEmpty()) searchResults = defaultCatalog
+            return@LaunchedEffect
+        }
         if (trimmed.length < 2) return@LaunchedEffect
-        delay(450L)
-        isSearching = true
-        searchError = null
-        hasSearched = true
-        SongSearchService.searchSongs(trimmed).fold(
-            onSuccess = { tracks ->
-                searchResults = tracks
-                isSearching = false
-            },
-            onFailure = { err ->
-                searchResults = emptyList()
-                searchError = err.localizedMessage ?: "Couldn't reach online song catalog."
-                isSearching = false
-            }
-        )
+        if (trimmed.equals(lastSearchedQuery, ignoreCase = true) && hasSearched) return@LaunchedEffect
+        delay(320L)
+        runSearch(trimmed)
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            searchJob?.cancel()
             MusicClipPlayer.stop()
         }
     }
@@ -487,7 +660,6 @@ fun EditStatusNoteSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 28.dp)
         ) {
-            // Header row
             item(key = "editor_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -500,7 +672,7 @@ fun EditStatusNoteSheet(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Visible to friends for 24 hours",
+                            text = "24-hour sound vibe shared with friends",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -517,7 +689,7 @@ fun EditStatusNoteSheet(
                                         MusicClipPlayer.stop()
                                         onDismiss()
                                     } else {
-                                        saveError = res.exceptionOrNull()?.localizedMessage ?: "Failed to clear note."
+                                        saveError = res.exceptionOrNull()?.localizedMessage ?: "Failed to clear vibe."
                                     }
                                 }
                             },
@@ -540,7 +712,6 @@ fun EditStatusNoteSheet(
                 }
             }
 
-            // Live bubble preview + selected track
             item(key = "editor_preview") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -558,13 +729,13 @@ fun EditStatusNoteSheet(
                         UserAvatar(
                             name = currentProfile?.displayName?.ifBlank { "You" } ?: "You",
                             avatarKey = currentProfile?.avatarUrl.orEmpty(),
-                            size = 48
+                            size = 46
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = noteText.ifBlank {
-                                    if (selectedTrack != null) "Listening to music" else "Write a thought or pick a song..."
+                                    if (selectedTrack != null) "Listening now" else "Write a short vibe or pick a song..."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (noteText.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
@@ -619,7 +790,13 @@ fun EditStatusNoteSheet(
                                             )
                                         }
                                         IconButton(
-                                            onClick = { MusicClipPlayer.togglePlay(track.previewUrl, track.title) },
+                                            onClick = {
+                                                MusicClipPlayer.togglePlay(
+                                                    previewUrl = track.previewUrl,
+                                                    trackTitle = track.title,
+                                                    context = context
+                                                )
+                                            },
                                             modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
@@ -653,13 +830,12 @@ fun EditStatusNoteSheet(
                 }
             }
 
-            // Note text input
             item(key = "editor_note_input") {
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { if (it.length <= 60) noteText = it },
                     label = { Text("Share a thought...") },
-                    placeholder = { Text("What are you up to right now?") },
+                    placeholder = { Text("What's your current vibe?") },
                     supportingText = { Text("${noteText.length}/60") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -669,7 +845,6 @@ fun EditStatusNoteSheet(
                 )
             }
 
-            // Save action button
             item(key = "editor_save_row") {
                 if (saveError != null) {
                     Text(
@@ -690,7 +865,7 @@ fun EditStatusNoteSheet(
                                 MusicClipPlayer.stop()
                                 onDismiss()
                             } else {
-                                saveError = res.exceptionOrNull()?.localizedMessage ?: "Couldn't share note."
+                                saveError = res.exceptionOrNull()?.localizedMessage ?: "Couldn't share vibe."
                             }
                         }
                     },
@@ -713,7 +888,6 @@ fun EditStatusNoteSheet(
                 }
             }
 
-            // Online song search section
             item(key = "editor_song_search") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -725,7 +899,7 @@ fun EditStatusNoteSheet(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Add a 30s Online Song Clip",
+                            text = "Attach 30s Sound Clip",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -739,13 +913,15 @@ fun EditStatusNoteSheet(
                         OutlinedTextField(
                             value = songQuery,
                             onValueChange = { songQuery = it },
-                            placeholder = { Text("Search songs or artists...") },
+                            placeholder = { Text("Search tracks or artists...") },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (songQuery.isNotEmpty()) {
                                     IconButton(onClick = {
+                                        searchJob?.cancel()
                                         songQuery = ""
-                                        searchResults = emptyList()
+                                        lastSearchedQuery = ""
+                                        searchResults = SongSearchService.getDefaultCachedTracks()
                                         searchError = null
                                         hasSearched = false
                                     }) {
@@ -755,14 +931,14 @@ fun EditStatusNoteSheet(
                             },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { runSearch(songQuery) }),
+                            keyboardActions = KeyboardActions(onSearch = { runSearch(songQuery, force = true) }),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("note_song_search_input")
                         )
                         FilledTonalIconButton(
-                            onClick = { runSearch(songQuery) },
+                            onClick = { runSearch(songQuery, force = true) },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("note_song_search_button")
@@ -771,9 +947,7 @@ fun EditStatusNoteSheet(
                         }
                     }
 
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(QUICK_SONG_CHIPS) { preset ->
                             FilterChip(
                                 selected = songQuery.equals(preset, ignoreCase = true),
@@ -799,7 +973,7 @@ fun EditStatusNoteSheet(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("Searching online catalog...", style = MaterialTheme.typography.bodySmall)
+                        Text("Loading tracks...", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             } else if (searchError != null) {
@@ -818,7 +992,7 @@ fun EditStatusNoteSheet(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = { runSearch(songQuery) }) {
+                            TextButton(onClick = { runSearch(songQuery, force = true) }) {
                                 Text("Retry")
                             }
                         }
@@ -852,7 +1026,10 @@ fun EditStatusNoteSheet(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedTrack = track }
+                            .clickable {
+                                selectedTrack = track
+                                MusicClipPlayer.prefetchClip(context, track.previewUrl)
+                            }
                             .testTag("song_result_${track.trackId}")
                     ) {
                         Row(
@@ -908,7 +1085,13 @@ fun EditStatusNoteSheet(
                                 )
                             }
                             FilledTonalIconButton(
-                                onClick = { MusicClipPlayer.togglePlay(track.previewUrl, track.title) },
+                                onClick = {
+                                    MusicClipPlayer.togglePlay(
+                                        previewUrl = track.previewUrl,
+                                        trackTitle = track.title,
+                                        context = context
+                                    )
+                                },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("song_preview_btn_${track.trackId}")
@@ -938,6 +1121,7 @@ fun FriendNotePlayerSheet(
     onDismiss: () -> Unit,
     onReplyInChat: (friendUserId: String) -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val playbackState by MusicClipPlayer.state.collectAsStateWithLifecycle()
 
@@ -952,28 +1136,24 @@ fun FriendNotePlayerSheet(
         if (hours >= 1) "${hours}h left" else "Under 1h left"
     }
 
-    // Auto-start 30s music clip when opening friend's note bubble
+    // Start clip playback unless already playing this exact track from the inline strip
     LaunchedEffect(note.userId, note.previewUrl) {
         if (note.previewUrl.isNotBlank()) {
-            MusicClipPlayer.togglePlay(
-                previewUrl = note.previewUrl,
-                trackTitle = note.trackTitle,
-                loop = true
-            )
-        }
-    }
-
-    DisposableEffect(note.userId) {
-        onDispose {
-            MusicClipPlayer.stop()
+            val alreadyPlaying = playbackState.activeUrl == note.previewUrl &&
+                (playbackState.isPlaying || playbackState.isLoading)
+            if (!alreadyPlaying) {
+                MusicClipPlayer.togglePlay(
+                    previewUrl = note.previewUrl,
+                    trackTitle = note.trackTitle,
+                    loop = true,
+                    context = context
+                )
+            }
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = {
-            MusicClipPlayer.stop()
-            onDismiss()
-        },
+        onDismissRequest = onDismiss,
         sheetState = sheetState
     ) {
         Column(
@@ -1105,7 +1285,8 @@ fun FriendNotePlayerSheet(
                                     MusicClipPlayer.togglePlay(
                                         previewUrl = note.previewUrl,
                                         trackTitle = note.trackTitle,
-                                        loop = true
+                                        loop = true,
+                                        context = context
                                     )
                                 },
                                 modifier = Modifier

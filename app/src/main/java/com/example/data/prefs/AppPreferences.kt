@@ -1,9 +1,16 @@
 package com.example.data.prefs
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 
 enum class ThemeMode(val key: String, val label: String) {
     SYSTEM("system", "System Default"),
@@ -15,13 +22,28 @@ enum class ThemeMode(val key: String, val label: String) {
     }
 }
 
+enum class ChatWallpaper(val key: String, val label: String) {
+    DEFAULT("default", "Default"),
+    AURORA_MINT("aurora_mint", "Aurora"),
+    MIDNIGHT_COSMOS("midnight_cosmos", "Cosmos"),
+    WARM_SAND("warm_sand", "Sandstone"),
+    BOTANICAL_GRID("botanical_grid", "Calm Grid"),
+    CUSTOM_PHOTO("custom_photo", "Photo");
+
+    companion object {
+        fun fromKey(key: String?): ChatWallpaper = entries.find { it.key == key } ?: DEFAULT
+    }
+}
+
 data class UserSettingsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val notifyMessages: Boolean = true,
     val notifyFriendRequests: Boolean = true,
     val notifyCalls: Boolean = true,
     val backgroundSyncEnabled: Boolean = true,
-    val hideNotificationSender: Boolean = true
+    val hideNotificationSender: Boolean = true,
+    val chatWallpaper: ChatWallpaper = ChatWallpaper.DEFAULT,
+    val customWallpaperPath: String = ""
 )
 
 data class ActiveTimerState(
@@ -45,19 +67,30 @@ data class ActiveTimerState(
 }
 
 class AppPreferences(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<UserSettingsState> = _settings.asStateFlow()
 
     private fun loadSettings(): UserSettingsState {
+        val wallpaper = ChatWallpaper.fromKey(prefs.getString(KEY_CHAT_WALLPAPER, ChatWallpaper.DEFAULT.key))
+        val savedPath = prefs.getString(KEY_CUSTOM_WALLPAPER_PATH, "") ?: ""
+        val validPath = if (savedPath.isNotBlank() && File(savedPath).exists()) savedPath else ""
+        val effectiveWallpaper = if (wallpaper == ChatWallpaper.CUSTOM_PHOTO && validPath.isBlank()) {
+            ChatWallpaper.DEFAULT
+        } else {
+            wallpaper
+        }
         return UserSettingsState(
             themeMode = ThemeMode.fromKey(prefs.getString(KEY_THEME, ThemeMode.SYSTEM.key)),
             notifyMessages = prefs.getBoolean(KEY_NOTIFY_MESSAGES, true),
             notifyFriendRequests = prefs.getBoolean(KEY_NOTIFY_REQUESTS, true),
             notifyCalls = prefs.getBoolean(KEY_NOTIFY_CALLS, true),
             backgroundSyncEnabled = prefs.getBoolean(KEY_BG_SYNC, true),
-            hideNotificationSender = prefs.getBoolean(KEY_HIDE_NOTIF_SENDER, true)
+            hideNotificationSender = prefs.getBoolean(KEY_HIDE_NOTIF_SENDER, true),
+            chatWallpaper = effectiveWallpaper,
+            customWallpaperPath = validPath
         )
     }
 
@@ -89,6 +122,62 @@ class AppPreferences(context: Context) {
     fun setHideNotificationSender(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_HIDE_NOTIF_SENDER, enabled).apply()
         _settings.value = _settings.value.copy(hideNotificationSender = enabled)
+    }
+
+    fun setChatWallpaper(wallpaper: ChatWallpaper) {
+        prefs.edit().putString(KEY_CHAT_WALLPAPER, wallpaper.key).apply()
+        _settings.value = _settings.value.copy(chatWallpaper = wallpaper)
+    }
+
+    suspend fun setCustomWallpaperImage(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = appContext.contentResolver
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            val maxDim = 1600
+            var sampleSize = 1
+            while ((boundsOpts.outWidth / sampleSize) > maxDim || (boundsOpts.outHeight / sampleSize) > maxDim) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bitmap = resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: error("Could not read selected image")
+
+            val destFile = File(appContext.filesDir, "chat_wallpaper.jpg")
+            FileOutputStream(destFile).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 86, out)
+            }
+            bitmap.recycle()
+
+            val path = destFile.absolutePath
+            prefs.edit()
+                .putString(KEY_CHAT_WALLPAPER, ChatWallpaper.CUSTOM_PHOTO.key)
+                .putString(KEY_CUSTOM_WALLPAPER_PATH, path)
+                .apply()
+            _settings.value = _settings.value.copy(
+                chatWallpaper = ChatWallpaper.CUSTOM_PHOTO,
+                customWallpaperPath = path
+            )
+            path
+        }
+    }
+
+    fun resetChatWallpaper() {
+        val oldPath = prefs.getString(KEY_CUSTOM_WALLPAPER_PATH, "").orEmpty()
+        if (oldPath.isNotBlank()) {
+            runCatching { File(oldPath).delete() }
+        }
+        prefs.edit()
+            .putString(KEY_CHAT_WALLPAPER, ChatWallpaper.DEFAULT.key)
+            .remove(KEY_CUSTOM_WALLPAPER_PATH)
+            .apply()
+        _settings.value = _settings.value.copy(
+            chatWallpaper = ChatWallpaper.DEFAULT,
+            customWallpaperPath = ""
+        )
     }
 
     fun loadTimerState(): ActiveTimerState {
@@ -129,6 +218,8 @@ class AppPreferences(context: Context) {
         const val KEY_NOTIFY_CALLS = "notify_calls"
         const val KEY_BG_SYNC = "background_sync_enabled"
         const val KEY_HIDE_NOTIF_SENDER = "hide_notification_sender"
+        const val KEY_CHAT_WALLPAPER = "chat_wallpaper"
+        const val KEY_CUSTOM_WALLPAPER_PATH = "custom_wallpaper_path"
 
         const val KEY_TIMER_ACTIVE = "timer_active"
         const val KEY_TIMER_RUNNING = "timer_running"

@@ -728,6 +728,7 @@ class ChatRepository(private val db: FirebaseFirestore) {
                         "title" to friendUser.displayName,
                         "lastMessage" to "Conversation started",
                         "lastMessageSenderId" to uid,
+                        "lastMessageReadBy" to listOf(uid),
                         "lastMessageTimestamp" to FieldValue.serverTimestamp(),
                         "typingUsers" to emptyList<String>(),
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -774,6 +775,7 @@ class ChatRepository(private val db: FirebaseFirestore) {
                     "adminIds" to listOf(uid),
                     "lastMessage" to "Group created",
                     "lastMessageSenderId" to uid,
+                    "lastMessageReadBy" to listOf(uid),
                     "lastMessageTimestamp" to FieldValue.serverTimestamp(),
                     "typingUsers" to emptyList<String>(),
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -891,6 +893,7 @@ class ChatRepository(private val db: FirebaseFirestore) {
                 mapOf(
                     "lastMessage" to snippet,
                     "lastMessageSenderId" to uid,
+                    "lastMessageReadBy" to listOf(uid),
                     "lastMessageTimestamp" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -929,13 +932,18 @@ class ChatRepository(private val db: FirebaseFirestore) {
 
     suspend fun markMessagesRead(conversationId: String, messageIds: List<String>) {
         val uid = auth.currentUser?.uid ?: return
-        if (messageIds.isEmpty()) return
         try {
-            val messagesCol = db.collection("conversations")
-                .document(conversationId)
-                .collection("messages")
-            messageIds.chunked(400).forEach { chunk ->
+            val convRef = db.collection("conversations").document(conversationId)
+            val messagesCol = convRef.collection("messages")
+            if (messageIds.isEmpty()) {
+                convRef.update("lastMessageReadBy", FieldValue.arrayUnion(uid)).await()
+                return
+            }
+            messageIds.chunked(399).forEachIndexed { idx, chunk ->
                 val batch = db.batch()
+                if (idx == 0) {
+                    batch.update(convRef, "lastMessageReadBy", FieldValue.arrayUnion(uid))
+                }
                 chunk.forEach { msgId ->
                     batch.update(
                         messagesCol.document(msgId),
@@ -947,6 +955,16 @@ class ChatRepository(private val db: FirebaseFirestore) {
                 }
                 batch.commit().await()
             }
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun markConversationLastMessageRead(conversationId: String) {
+        val uid = auth.currentUser?.uid ?: return
+        try {
+            db.collection("conversations").document(conversationId)
+                .update("lastMessageReadBy", FieldValue.arrayUnion(uid))
+                .await()
         } catch (_: Exception) {
         }
     }
@@ -1753,13 +1771,15 @@ class ChatRepository(private val db: FirebaseFirestore) {
         val expiresAtMs = System.currentTimeMillis() + 24L * 60L * 60L * 1000L
         val noteRef = db.collection("statusNotes").document(uid)
 
+        val safeAvatarUrl = myProfile?.avatarUrl?.takeIf { it.length <= 200_000 } ?: "avatar_emerald"
+
         return try {
             noteRef.set(
                 mapOf(
                     "userId" to uid,
                     "displayName" to (myProfile?.displayName ?: "PulseChat User").take(50),
                     "username" to (myProfile?.username ?: "").take(30),
-                    "avatarUrl" to (myProfile?.avatarUrl ?: "avatar_emerald"),
+                    "avatarUrl" to safeAvatarUrl,
                     "noteText" to cleanText,
                     "trackId" to (track?.trackId ?: 0L),
                     "trackTitle" to (track?.title ?: "").take(120),

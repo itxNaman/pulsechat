@@ -8,6 +8,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -76,6 +78,7 @@ import com.example.data.prefs.ThemeMode
 import com.example.data.prefs.UserSettingsState
 import com.example.data.repository.ChatRepository
 import com.example.service.PulseSyncService
+import com.example.ui.chat.ChatWallpaperPickerSheet
 import com.example.ui.chat.UserAvatar
 import com.example.util.NotificationHelper
 import kotlinx.coroutines.launch
@@ -136,6 +139,20 @@ fun SettingsScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotificationPermission = granted
+    }
+
+    var showWallpaperPicker by remember { mutableStateOf(false) }
+    val wallpaperPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = preferences.setCustomWallpaperImage(uri)
+                if (res.isFailure) {
+                    Toast.makeText(context, "Could not apply photo wallpaper.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     var blockedProfilesMap by remember { mutableStateOf<Map<String, UserProfile>>(emptyMap()) }
@@ -242,6 +259,37 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("theme_chip_${mode.key}")
                             )
                         }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showWallpaperPicker = true }
+                            .padding(vertical = 6.dp)
+                            .testTag("settings_chat_wallpaper_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Wallpaper, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("Chat Wallpaper", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = settingsState.chatWallpaper.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Change",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -501,6 +549,26 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showWallpaperPicker) {
+        ChatWallpaperPickerSheet(
+            selectedWallpaper = settingsState.chatWallpaper,
+            customWallpaperPath = settingsState.customWallpaperPath,
+            isDarkTheme = settingsState.themeMode == ThemeMode.DARK ||
+                (settingsState.themeMode == ThemeMode.SYSTEM && androidx.compose.foundation.isSystemInDarkTheme()),
+            onSelectPreset = { preset -> preferences.setChatWallpaper(preset) },
+            onPickCustomPhoto = {
+                wallpaperPhotoLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onResetDefault = {
+                preferences.resetChatWallpaper()
+                showWallpaperPicker = false
+            },
+            onDismiss = { showWallpaperPicker = false }
+        )
     }
 }
 

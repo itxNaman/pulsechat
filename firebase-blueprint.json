@@ -59,6 +59,7 @@
         "adminIds": { "type": "array", "description": "List of group admin user IDs" },
         "lastMessage": { "type": "string", "description": "Snippet of last message" },
         "lastMessageSenderId": { "type": "string", "description": "Sender of last message" },
+        "lastMessageReadBy": { "type": "array", "description": "User IDs who have seen the latest message" },
         "lastMessageTimestamp": { "type": "string", "format": "date-time", "description": "Last message timestamp" },
         "typingUsers": { "type": "array", "description": "List of user IDs currently typing" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" },

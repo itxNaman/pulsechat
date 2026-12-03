@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -132,6 +133,7 @@ import com.example.ai.PulseAiViewModel
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.UserProfile
+import com.example.data.prefs.ChatWallpaper
 import com.example.data.repository.ChatRepository
 import com.example.ui.ai.ChatSummaryBottomSheet
 import com.example.ui.ai.SmartReplyAiBar
@@ -162,6 +164,11 @@ fun ChatScreen(
     isDarkTheme: Boolean,
     isArchived: Boolean = false,
     isLocked: Boolean = false,
+    chatWallpaper: ChatWallpaper = ChatWallpaper.DEFAULT,
+    customWallpaperPath: String = "",
+    onSelectWallpaper: (ChatWallpaper) -> Unit = {},
+    onSelectCustomWallpaperUri: (Uri) -> Unit = {},
+    onResetWallpaper: () -> Unit = {},
     onToggleArchive: () -> Unit = {},
     onToggleLock: () -> Unit = {},
     onStartCall: (calleeId: String, calleeName: String, calleeAvatar: String) -> Unit,
@@ -187,6 +194,7 @@ fun ChatScreen(
     var forwardMessageTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var showContactInfoDialog by remember { mutableStateOf(false) }
     var showAiSummarySheet by remember { mutableStateOf(false) }
+    var showWallpaperSheet by remember { mutableStateOf(false) }
     var peerProfile by remember { mutableStateOf<UserProfile?>(null) }
     var isTypingPublished by remember { mutableStateOf(false) }
 
@@ -233,12 +241,20 @@ fun ChatScreen(
     }.collectAsStateWithLifecycle(initialValue = null)
 
     // Batch-mark received messages as read (1 WriteBatch -> blue double tick on sender's phone)
-    LaunchedEffect(messages) {
+    // Also clears conversation lastMessageReadBy so the home blue dot never lingers
+    LaunchedEffect(messages, conversation?.lastMessageSenderId, conversation?.lastMessageReadBy) {
         val unreadIds = messages
             .filter { it.senderId != currentUserId && (!it.readBy.contains(currentUserId) || it.status != "read") }
             .map { it.id }
         if (unreadIds.isNotEmpty()) {
             repository.markMessagesRead(conversationId, unreadIds)
+        } else if (
+            conversation != null &&
+            conversation.lastMessageSenderId.isNotBlank() &&
+            conversation.lastMessageSenderId != currentUserId &&
+            !conversation.lastMessageReadBy.contains(currentUserId)
+        ) {
+            repository.markConversationLastMessageRead(conversationId)
         }
         if (messages.isNotEmpty() && !showInChatSearch) {
             listState.animateScrollToItem(messages.size - 1)
@@ -374,6 +390,14 @@ fun ChatScreen(
         }
     }
 
+    val wallpaperPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onSelectCustomWallpaperUri(uri)
+        }
+    }
+
     val displayTitle = if (isGroup) {
         conversation?.title?.ifBlank { "Group Chat" } ?: "Group Chat"
     } else {
@@ -505,6 +529,15 @@ fun ChatScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("Chat Wallpaper") },
+                                leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showWallpaperSheet = true
+                                },
+                                modifier = Modifier.testTag("chat_wallpaper_menu_item")
+                            )
+                            DropdownMenuItem(
                                 text = { Text(if (isArchived) "Unarchive Chat" else "Archive Chat") },
                                 leadingIcon = {
                                     Icon(
@@ -583,24 +616,35 @@ fun ChatScreen(
                 )
             }
 
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                item {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(12.dp)
+                ChatWallpaperBackdrop(
+                    wallpaper = chatWallpaper,
+                    customWallpaperPath = customWallpaperPath,
+                    isDarkTheme = isDarkTheme,
+                    modifier = Modifier.matchParentSize()
+                )
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
                         ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
                             Text(
                                 text = "Messages are verified and secured via Firebase",
                                 style = MaterialTheme.typography.labelSmall,
@@ -663,6 +707,7 @@ fun ChatScreen(
                             }
                         }
                     )
+                }
                 }
             }
 
@@ -1074,6 +1119,27 @@ fun ChatScreen(
                 )
             },
             onDismiss = { showAiSummarySheet = false }
+        )
+    }
+
+    if (showWallpaperSheet) {
+        ChatWallpaperPickerSheet(
+            selectedWallpaper = chatWallpaper,
+            customWallpaperPath = customWallpaperPath,
+            isDarkTheme = isDarkTheme,
+            onSelectPreset = { preset ->
+                onSelectWallpaper(preset)
+            },
+            onPickCustomPhoto = {
+                wallpaperPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onResetDefault = {
+                onResetWallpaper()
+                showWallpaperSheet = false
+            },
+            onDismiss = { showWallpaperSheet = false }
         )
     }
 

@@ -20,6 +20,7 @@ import com.example.data.model.Conversation
 import com.example.data.model.FriendRequest
 import com.example.data.model.UserProfile
 import com.example.data.prefs.AppPreferences
+import com.example.data.prefs.ChatWallpaper
 import com.example.data.prefs.ThemeMode
 import com.example.data.repository.ChatRepository
 import com.example.ota.AdminReleaseControlScreen
@@ -101,42 +102,21 @@ class UiButtonsAndFlowsTest {
     }
 
     @Test
-    fun authScreen_phoneOtpToggle_validation_andButtonsWork() {
+    fun authScreen_googleSignIn_cleanLayoutWorks() {
         composeRule.setContent {
             MyApplicationTheme {
                 AuthScreen(onAuthSuccess = {})
             }
         }
 
-        // Main Google button and Phone OTP toggle button must be visible & clickable
         composeRule.onNodeWithTag("google_sign_in_button")
             .performScrollTo()
             .assertIsDisplayed()
             .assertIsEnabled()
-        composeRule.onNodeWithTag("toggle_phone_otp_button")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertIsEnabled()
-            .performClick()
 
-        // Phone input card expands cleanly
-        composeRule.onNodeWithTag("phone_auth_number_input").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("phone_auth_send_otp_button")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertIsEnabled()
-            .performClick()
-
-        // Validation error surfaces when phone number is blank
-        composeRule.onNodeWithTag("auth_error_text").performScrollTo().assertIsDisplayed()
-
-        // Entering a phone number & selecting country chip clears error and updates field
-        composeRule.onNodeWithText("US +1").performScrollTo().performClick()
-        composeRule.onNodeWithTag("phone_auth_number_input").performTextInput("4155552671")
-
-        // Hiding Phone OTP works even without completing OTP
-        composeRule.onNodeWithTag("toggle_phone_otp_button").performScrollTo().performClick()
-        composeRule.onNodeWithText("Sign in with Phone Number (OTP)").assertIsDisplayed()
+        // Phone OTP UI must be completely removed
+        composeRule.onNodeWithTag("toggle_phone_otp_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("phone_auth_number_input").assertDoesNotExist()
     }
 
     @Test
@@ -166,19 +146,30 @@ class UiButtonsAndFlowsTest {
     }
 
     @Test
-    fun conversationListScreen_tabsTopBarAndFriendRequestsWork() {
+    fun conversationListScreen_threeTabsInlineRequestsAndUnreadDotWork() {
         var selectedTab = 0
         var settingsOpened = false
         var openedConversationId: String? = null
-        var audioCallPeer: String? = null
 
         val me = UserProfile(userId = "uid_me", username = "naman", displayName = "Naman")
-        val conv = Conversation(
-            id = "dm_uid_alex_uid_me",
+        val unreadConv = Conversation(
+            id = "dm_unread",
             type = "direct",
             participants = listOf("uid_me", "uid_alex"),
             participantNames = mapOf("uid_me" to "Naman", "uid_alex" to "Alex"),
             lastMessage = "Hey, check this out!",
+            lastMessageSenderId = "uid_alex",
+            lastMessageReadBy = emptyList(),
+            lastMessageTimestamp = Timestamp.now()
+        )
+        val seenConv = Conversation(
+            id = "dm_seen",
+            type = "direct",
+            participants = listOf("uid_me", "uid_riya"),
+            participantNames = mapOf("uid_me" to "Naman", "uid_riya" to "Riya"),
+            lastMessage = "Got it, thanks!",
+            lastMessageSenderId = "uid_riya",
+            lastMessageReadBy = listOf("uid_me"),
             lastMessageTimestamp = Timestamp.now()
         )
         val req = FriendRequest(
@@ -194,7 +185,7 @@ class UiButtonsAndFlowsTest {
                 ConversationListScreen(
                     currentUserId = "uid_me",
                     currentProfile = me,
-                    conversations = listOf(conv),
+                    conversations = listOf(unreadConv, seenConv),
                     chatPrefs = ChatPrefs(),
                     callHistory = listOf(
                         CallSession(
@@ -216,29 +207,44 @@ class UiButtonsAndFlowsTest {
                     myTodayLogs = emptyList(),
                     repository = repository,
                     onOpenConversation = { openedConversationId = it },
-                    onStartAudioCall = { calleeId, _, _ -> audioCallPeer = calleeId },
+                    onStartAudioCall = { _, _, _ -> },
                     onEditProfile = {},
                     onOpenSettings = { settingsOpened = true }
                 )
             }
         }
 
-        // Clicking a conversation opens it
-        composeRule.onNodeWithTag("conversation_item_${conv.id}").performClick()
-        assertEquals(conv.id, openedConversationId)
+        // Inline friend invite card shows accept/reject buttons directly on Chats tab
+        composeRule.onNodeWithTag("inline_friend_invites_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("accept_request_${req.id}").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithTag("reject_request_${req.id}").assertIsDisplayed().assertIsEnabled()
+
+        // Scroll to unread conversation & verify unread dot appears ONLY for unread conversation
+        composeRule.onNodeWithTag("conversation_list_lazy")
+            .performScrollToNode(hasTestTag("conversation_item_${unreadConv.id}"))
+        composeRule.onNodeWithTag("unread_dot_dm_unread", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("conversation_list_lazy")
+            .performScrollToNode(hasTestTag("conversation_item_${seenConv.id}"))
+        composeRule.onNodeWithTag("unread_dot_dm_seen", useUnmergedTree = true).assertDoesNotExist()
+
+        // Clicking unread conversation opens it
+        composeRule.onNodeWithTag("conversation_list_lazy")
+            .performScrollToNode(hasTestTag("conversation_item_${unreadConv.id}"))
+        composeRule.onNodeWithTag("conversation_item_${unreadConv.id}").performClick()
+        assertEquals(unreadConv.id, openedConversationId)
 
         // Clicking Search Friends opens the dialog cleanly
         composeRule.onNodeWithTag("action_search_friends").performClick()
         composeRule.onNodeWithText("Find Friends").assertIsDisplayed()
         composeRule.onNodeWithText("Close").performClick()
 
-        // Bottom navigation tabs update callback
+        // Separate Friend Requests bottom tab is removed; 3 tabs remain
+        composeRule.onNodeWithTag("nav_tab_requests").assertDoesNotExist()
         composeRule.onNodeWithTag("nav_tab_library").performClick()
         assertEquals(1, selectedTab)
         composeRule.onNodeWithTag("nav_tab_calls").performClick()
         assertEquals(2, selectedTab)
-        composeRule.onNodeWithTag("nav_tab_requests").performClick()
-        assertEquals(3, selectedTab)
 
         // Top bar settings button
         composeRule.onNodeWithTag("action_open_settings").performClick()
@@ -749,8 +755,9 @@ class UiButtonsAndFlowsTest {
             }
         }
 
-        // Tray and bubbles are visible
+        // Tray, inline play button, and own vibe capsule are visible
         composeRule.onNodeWithTag("notes_tray").assertIsDisplayed()
+        composeRule.onNodeWithTag("friend_note_inline_play_uid_alex", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("my_note_bubble").assertIsDisplayed().performClick()
 
         // Note & Song editor opens
@@ -762,6 +769,41 @@ class UiButtonsAndFlowsTest {
         // Dismiss editor via back/dismiss and inspect friend note player sheet directly
         composeRule.onNodeWithTag("note_editor_list").performScrollToNode(hasTestTag("note_song_search_input"))
         composeRule.onNodeWithTag("note_song_search_input").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatScreen_wallpaperMenuOpensSheetAndSelectsPreset() {
+        var selectedWallpaper: ChatWallpaper? = null
+        val conv = Conversation(
+            id = "dm_wall_1",
+            type = "direct",
+            participants = listOf("uid_me", "uid_alex"),
+            participantNames = mapOf("uid_me" to "Naman", "uid_alex" to "Alex")
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                ChatScreen(
+                    conversationId = "dm_wall_1",
+                    currentUserId = "uid_me",
+                    conversation = conv,
+                    allConversations = listOf(conv),
+                    messages = emptyList(),
+                    repository = repository,
+                    isDarkTheme = true,
+                    chatWallpaper = ChatWallpaper.DEFAULT,
+                    onSelectWallpaper = { selectedWallpaper = it },
+                    onStartCall = { _, _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat_more_button").performClick()
+        composeRule.onNodeWithTag("chat_wallpaper_menu_item").performClick()
+        composeRule.onNodeWithTag("chat_wallpaper_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("wallpaper_card_aurora_mint").performClick()
+        assertEquals(ChatWallpaper.AURORA_MINT, selectedWallpaper)
     }
 
     @Test

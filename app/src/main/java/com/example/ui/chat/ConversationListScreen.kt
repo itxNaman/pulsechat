@@ -1,7 +1,7 @@
 package com.example.ui.chat
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,6 +9,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,15 +29,12 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -45,8 +43,6 @@ import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -57,8 +53,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -136,6 +133,7 @@ fun ConversationListScreen(
     var searchDialogInitialTab by remember { mutableIntStateOf(0) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var processingRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var invitesExpanded by remember { mutableStateOf(true) }
     var showArchivedChats by remember { mutableStateOf(false) }
     var showLockedChats by remember { mutableStateOf(false) }
     var pendingUnlockFolderOpen by remember { mutableStateOf(false) }
@@ -182,6 +180,7 @@ fun ConversationListScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = {
@@ -192,16 +191,15 @@ fun ConversationListScreen(
                             size = 38,
                             modifier = Modifier.clickable { onEditProfile() }
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
                                 text = when (activeHomeTab) {
-                                    1 -> "Study Library"
-                                    2 -> "Call Logs"
-                                    3 -> "Friend Requests"
+                                    1 -> "Focus Studio"
+                                    2 -> "Calls"
                                     else -> "PulseChat"
                                 },
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
@@ -220,7 +218,15 @@ fun ConversationListScreen(
                         },
                         modifier = Modifier.testTag("action_search_friends")
                     ) {
-                        Icon(Icons.Default.PersonAdd, contentDescription = "Find Friends")
+                        if (incomingRequests.isNotEmpty()) {
+                            BadgedBox(
+                                badge = { Badge { Text("${incomingRequests.size}") } }
+                            ) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = "Find Friends")
+                            }
+                        } else {
+                            Icon(Icons.Default.PersonAdd, contentDescription = "Find Friends")
+                        }
                     }
                     IconButton(
                         onClick = { showCreateGroupDialog = true },
@@ -242,7 +248,7 @@ fun ConversationListScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = MaterialTheme.colorScheme.background
                 )
             )
         },
@@ -253,6 +259,7 @@ fun ConversationListScreen(
                         searchDialogInitialTab = 0
                         showUserSearchDialog = true
                     },
+                    shape = RoundedCornerShape(18.dp),
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.testTag("fab_discover")
@@ -262,10 +269,19 @@ fun ConversationListScreen(
             }
         },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 2.dp
+            ) {
+                val navItemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                )
                 NavigationBarItem(
                     selected = activeHomeTab == 0,
                     onClick = { onSelectHomeTab(0) },
+                    colors = navItemColors,
                     icon = {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
                     },
@@ -275,6 +291,7 @@ fun ConversationListScreen(
                 NavigationBarItem(
                     selected = activeHomeTab == 1,
                     onClick = { onSelectHomeTab(1) },
+                    colors = navItemColors,
                     icon = {
                         if (studyingFriendsCount > 0) {
                             BadgedBox(
@@ -282,42 +299,24 @@ fun ConversationListScreen(
                                     Badge { Text("$studyingFriendsCount") }
                                 }
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Library")
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Focus")
                             }
                         } else {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Library")
+                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Focus")
                         }
                     },
-                    label = { Text("Library") },
+                    label = { Text("Focus") },
                     modifier = Modifier.testTag("nav_tab_library")
                 )
                 NavigationBarItem(
                     selected = activeHomeTab == 2,
                     onClick = { onSelectHomeTab(2) },
+                    colors = navItemColors,
                     icon = {
                         Icon(Icons.Default.Call, contentDescription = "Calls")
                     },
                     label = { Text("Calls") },
                     modifier = Modifier.testTag("nav_tab_calls")
-                )
-                NavigationBarItem(
-                    selected = activeHomeTab == 3,
-                    onClick = { onSelectHomeTab(3) },
-                    icon = {
-                        if (incomingRequests.isNotEmpty()) {
-                            BadgedBox(
-                                badge = {
-                                    Badge { Text("${incomingRequests.size}") }
-                                }
-                            ) {
-                                Icon(Icons.Default.People, contentDescription = "Requests")
-                            }
-                        } else {
-                            Icon(Icons.Default.People, contentDescription = "Requests")
-                        }
-                    },
-                    label = { Text("Requests") },
-                    modifier = Modifier.testTag("nav_tab_requests")
                 )
             }
         }
@@ -331,9 +330,13 @@ fun ConversationListScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search chats and messages...") },
+                    placeholder = { Text("Search messages or people...") },
                     leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -343,10 +346,16 @@ fun ConversationListScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                        unfocusedBorderColor = Color.Transparent
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                         .testTag("conversation_search_bar")
                 )
             }
@@ -366,23 +375,71 @@ fun ConversationListScreen(
                             selectedFriendNote = note
                         }
                     )
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                    if (filteredConversations.isEmpty()) {
-                        EmptyChatState(
-                            hasSearch = searchQuery.isNotBlank(),
-                            onDiscoverClick = { showUserSearchDialog = true }
-                        )
-                    } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("conversation_list_lazy"),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)
+                    ) {
+                        // Inline Pending Friend Invites card (replaces dedicated Requests tab!)
+                        if (incomingRequests.isNotEmpty()) {
+                            item(key = "inline_friend_invites") {
+                                InlineFriendRequestsBanner(
+                                    requests = incomingRequests,
+                                    expanded = invitesExpanded,
+                                    processingIds = processingRequestIds,
+                                    onToggleExpand = { invitesExpanded = !invitesExpanded },
+                                    onAccept = { req ->
+                                        processingRequestIds = processingRequestIds + req.id
+                                        scope.launch {
+                                            val res = repository.respondToFriendRequest(req.id, accept = true)
+                                            processingRequestIds = processingRequestIds - req.id
+                                            if (res.isSuccess) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Connected with @${req.fromUsername}!",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    res.exceptionOrNull()?.message ?: "Could not accept request.",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                    onReject = { req ->
+                                        processingRequestIds = processingRequestIds + req.id
+                                        scope.launch {
+                                            val res = repository.respondToFriendRequest(req.id, accept = false)
+                                            processingRequestIds = processingRequestIds - req.id
+                                            if (res.isSuccess) {
+                                                Toast.makeText(context, "Invite declined.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        if (filteredConversations.isEmpty()) {
+                            item(key = "empty_chats_state") {
+                                EmptyChatState(
+                                    hasSearch = searchQuery.isNotBlank(),
+                                    onDiscoverClick = { showUserSearchDialog = true }
+                                )
+                            }
+                        } else {
                             // Locked Chats Quick Access Folder
                             if (lockedConvs.isNotEmpty()) {
                                 item(key = "locked_folder_header") {
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                                            .clip(RoundedCornerShape(16.dp))
                                             .clickable {
                                                 if (showLockedChats) {
                                                     showLockedChats = false
@@ -392,10 +449,9 @@ fun ConversationListScreen(
                                                     pendingUnlockFolderOpen = true
                                                 }
                                             }
-                                            .padding(horizontal = 16.dp, vertical = 6.dp)
                                             .testTag("locked_chats_banner"),
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
                                     ) {
                                         Row(
                                             modifier = Modifier
@@ -416,7 +472,11 @@ fun ConversationListScreen(
                                                     fontWeight = FontWeight.Bold
                                                 )
                                                 Text(
-                                                    text = if (showLockedChats && isLockedSessionOpen) "Unlocked for this session • Tap to hide" else "Tap to unlock quickly",
+                                                    text = if (showLockedChats && isLockedSessionOpen) {
+                                                        "Unlocked • Tap to hide"
+                                                    } else {
+                                                        "Tap to unlock private threads"
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -450,7 +510,10 @@ fun ConversationListScreen(
                                         )
                                     }
                                     item(key = "locked_divider") {
-                                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                                        )
                                     }
                                 }
                             }
@@ -483,7 +546,7 @@ fun ConversationListScreen(
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -535,7 +598,7 @@ fun ConversationListScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-                2 -> {
+                else -> {
                     CallLogsTabContent(
                         calls = callHistory,
                         currentUserId = currentUserId,
@@ -543,48 +606,6 @@ fun ConversationListScreen(
                         onStartAudioCall = onStartAudioCall,
                         onStartVideoCall = onStartVideoCall,
                         modifier = Modifier.fillMaxSize()
-                    )
-                }
-                else -> {
-                    FriendRequestsList(
-                        requests = incomingRequests,
-                        processingIds = processingRequestIds,
-                        onOpenContacts = {
-                            searchDialogInitialTab = 1
-                            showUserSearchDialog = true
-                        },
-                        onAccept = { req ->
-                            processingRequestIds = processingRequestIds + req.id
-                            scope.launch {
-                                val res = repository.respondToFriendRequest(req.id, accept = true)
-                                processingRequestIds = processingRequestIds - req.id
-                                if (res.isSuccess) {
-                                    Toast.makeText(context, "You and @${req.fromUsername} are now friends!", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        res.exceptionOrNull()?.message ?: "Could not accept request.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        },
-                        onReject = { req ->
-                            processingRequestIds = processingRequestIds + req.id
-                            scope.launch {
-                                val res = repository.respondToFriendRequest(req.id, accept = false)
-                                processingRequestIds = processingRequestIds - req.id
-                                if (res.isSuccess) {
-                                    Toast.makeText(context, "Request declined.", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        res.exceptionOrNull()?.message ?: "Could not decline request.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        }
                     )
                 }
             }
@@ -772,6 +793,150 @@ fun ConversationListScreen(
     }
 }
 
+@Composable
+private fun InlineFriendRequestsBanner(
+    requests: List<FriendRequest>,
+    expanded: Boolean,
+    processingIds: Set<String>,
+    onToggleExpand: () -> Unit,
+    onAccept: (FriendRequest) -> Unit,
+    onReject: (FriendRequest) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("inline_friend_invites_banner")
+    ) {
+        if (requests.size == 1) {
+            val req = requests.first()
+            val isBusy = processingIds.contains(req.id)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                UserAvatar(name = req.fromDisplayName, avatarKey = req.fromAvatarUrl, size = 34)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${req.fromDisplayName} wants to connect",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "@${req.fromUsername}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp)
+                            .size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    IconButton(
+                        onClick = { onAccept(req) },
+                        modifier = Modifier.testTag("accept_request_${req.id}")
+                    ) {
+                        Icon(Icons.Default.Check, contentDescription = "Accept", tint = MaterialTheme.colorScheme.primary)
+                    }
+                    IconButton(
+                        onClick = { onReject(req) },
+                        modifier = Modifier.testTag("reject_request_${req.id}")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Decline", tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        } else {
+            Column(modifier = Modifier.padding(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onToggleExpand),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PersonAdd,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${requests.size} Friend Invites",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse invites" else "Expand invites"
+                    )
+                }
+
+                if (expanded) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        requests.forEach { req ->
+                            val isBusy = processingIds.contains(req.id)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    UserAvatar(name = req.fromDisplayName, avatarKey = req.fromAvatarUrl, size = 34)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(req.fromDisplayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text("@${req.fromUsername}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    if (isBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier
+                                                .padding(horizontal = 10.dp)
+                                                .size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        IconButton(
+                                            onClick = { onAccept(req) },
+                                            modifier = Modifier.testTag("accept_request_${req.id}")
+                                        ) {
+                                            Icon(Icons.Default.Check, contentDescription = "Accept", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                        IconButton(
+                                            onClick = { onReject(req) },
+                                            modifier = Modifier.testTag("reject_request_${req.id}")
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = "Decline", tint = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ConversationListItem(
@@ -802,245 +967,131 @@ fun ConversationListItem(
     }
 
     val isOtherTyping = conversation.typingUsers.any { it != currentUserId }
-    val hasIncomingLatest = conversation.lastMessageSenderId.isNotBlank() &&
+    // Blue dot & bold state strictly clear once currentUserId is recorded in lastMessageReadBy
+    val hasUnreadIncoming = conversation.lastMessageSenderId.isNotBlank() &&
         conversation.lastMessageSenderId != currentUserId &&
-        conversation.lastMessage.isNotBlank()
+        conversation.lastMessage.isNotBlank() &&
+        !conversation.lastMessageReadBy.contains(currentUserId)
 
-    Row(
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (hasUnreadIncoming) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            Color.Transparent
+        },
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .testTag("conversation_item_${conversation.id}"),
-        verticalAlignment = Alignment.CenterVertically
+            .testTag("conversation_item_${conversation.id}")
     ) {
-        Box(contentAlignment = Alignment.BottomEnd) {
-            if (isGroup) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.secondary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Group, contentDescription = null, tint = Color.White)
-                }
-            } else {
-                UserAvatar(name = displayTitle, avatarKey = avatarKey, size = 52)
-            }
-        }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = displayTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (hasIncomingLatest) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isLocked) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "Locked",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    } else if (isArchived) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Default.Archive,
-                            contentDescription = "Archived",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-
-                Text(
-                    text = formatTimestamp(conversation.lastMessageTimestamp ?: conversation.updatedAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (hasIncomingLatest) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (hasIncomingLatest) FontWeight.SemiBold else FontWeight.Normal
-                )
-            }
-
-            Spacer(modifier = Modifier.height(3.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isOtherTyping) {
-                    Text(
-                        text = "typing...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Text(
-                        text = conversation.lastMessage.ifBlank { "No messages yet" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (hasIncomingLatest) FontWeight.Medium else FontWeight.Normal,
-                        color = if (hasIncomingLatest) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (hasIncomingLatest) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun FriendRequestsList(
-    requests: List<FriendRequest>,
-    processingIds: Set<String>,
-    onOpenContacts: () -> Unit,
-    onAccept: (FriendRequest) -> Unit,
-    onReject: (FriendRequest) -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        Card(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-            shape = RoundedCornerShape(14.dp)
+                .padding(horizontal = 10.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Contacts,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Contacts on PulseChat",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "See who from your phone contacts uses PulseChat",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    onClick = onOpenContacts,
-                    modifier = Modifier.testTag("requests_open_contacts_button")
-                ) {
-                    Text("View")
-                }
-            }
-        }
-
-        if (requests.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Person,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(64.dp)
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "No pending friend requests",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "When someone adds your exact username, their invitation will appear here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(requests, key = { it.id }) { req ->
-                    val isBusy = processingIds.contains(req.id)
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            Box(contentAlignment = Alignment.BottomEnd) {
+                if (isGroup) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondary),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            UserAvatar(name = req.fromDisplayName, avatarKey = req.fromAvatarUrl, size = 44)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(req.fromDisplayName, fontWeight = FontWeight.Bold)
-                                Text("@${req.fromUsername}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                            }
-                            if (isBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier
-                                        .padding(horizontal = 12.dp)
-                                        .size(22.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                IconButton(
-                                    onClick = { onAccept(req) },
-                                    modifier = Modifier.testTag("accept_request_${req.id}")
-                                ) {
-                                    Icon(Icons.Default.Check, contentDescription = "Accept", tint = MaterialTheme.colorScheme.primary)
-                                }
-                                IconButton(
-                                    onClick = { onReject(req) },
-                                    modifier = Modifier.testTag("reject_request_${req.id}")
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Reject", tint = MaterialTheme.colorScheme.error)
-                                }
-                            }
+                        Icon(Icons.Default.Group, contentDescription = null, tint = Color.White)
+                    }
+                } else {
+                    UserAvatar(name = displayTitle, avatarKey = avatarKey, size = 50)
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = displayTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (hasUnreadIncoming) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isLocked) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Locked",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else if (isArchived) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Default.Archive,
+                                contentDescription = "Archived",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = formatTimestamp(conversation.lastMessageTimestamp ?: conversation.updatedAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasUnreadIncoming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (hasUnreadIncoming) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isOtherTyping) {
+                        Text(
+                            text = "typing...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Text(
+                            text = conversation.lastMessage.ifBlank { "No messages yet" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (hasUnreadIncoming) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (hasUnreadIncoming) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (hasUnreadIncoming) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .testTag("unread_dot_${conversation.id}")
+                            )
                         }
                     }
                 }
@@ -1056,35 +1107,42 @@ fun EmptyChatState(
 ) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = if (hasSearch) Icons.Default.Search else Icons.Default.PersonAdd,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-            modifier = Modifier.size(72.dp)
+            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+            modifier = Modifier.size(64.dp)
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = if (hasSearch) "No chats match your search" else "No conversations yet",
+            text = if (hasSearch) "No matching chats" else "Start a conversation",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (hasSearch) "Try searching for a different name or message" else "Connect with friends using their unique @username or create group chats.",
+            text = if (hasSearch) {
+                "Try another name or keyword"
+            } else {
+                "Connect by exact @username or phone contacts to chat, study, and share vibes."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (!hasSearch) {
-            Spacer(modifier = Modifier.height(20.dp))
-            Button(onClick = onDiscoverClick) {
+            Spacer(modifier = Modifier.height(18.dp))
+            Button(
+                onClick = onDiscoverClick,
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Discover Friends")
+                Text("Find Friends")
             }
         }
     }

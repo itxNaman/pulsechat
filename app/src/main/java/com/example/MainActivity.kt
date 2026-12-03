@@ -78,6 +78,7 @@ import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.MusicClipPlayer
 import com.example.util.NotificationHelper
+import com.example.util.VoiceNotePlayer
 import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -291,6 +292,10 @@ fun AuthenticatedChatFlow(
 
     LaunchedEffect(activeCallId) {
         AppRuntimeState.activeCallId = activeCallId
+        if (activeCallId != null) {
+            MusicClipPlayer.stop()
+            VoiceNotePlayer.stop()
+        }
         val activity = context.findActivity() ?: return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             activity.setShowWhenLocked(activeCallId != null)
@@ -359,7 +364,7 @@ fun AuthenticatedChatFlow(
                     onConsumeDeepLink()
                 }
                 deepLinkOpenTab == "requests" -> {
-                    activeHomeTab = 3
+                    activeHomeTab = 0
                     activeConversationId = null
                     showSettingsScreen = false
                     onConsumeDeepLink()
@@ -796,6 +801,22 @@ fun AuthenticatedChatFlow(
                             isDarkTheme = isDarkTheme,
                             isArchived = chatPrefs.archivedConversationIds.contains(convId),
                             isLocked = chatPrefs.lockedConversationIds.contains(convId),
+                            chatWallpaper = settingsState.chatWallpaper,
+                            customWallpaperPath = settingsState.customWallpaperPath,
+                            onSelectWallpaper = { wallpaper ->
+                                preferences.setChatWallpaper(wallpaper)
+                            },
+                            onSelectCustomWallpaperUri = { uri ->
+                                scope.launch {
+                                    val res = preferences.setCustomWallpaperImage(uri)
+                                    if (res.isFailure) {
+                                        Toast.makeText(context, "Could not apply wallpaper image.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onResetWallpaper = {
+                                preferences.resetChatWallpaper()
+                            },
                             onToggleArchive = {
                                 handleToggleArchive(convId, chatPrefs.archivedConversationIds.contains(convId))
                             },

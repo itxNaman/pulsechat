@@ -58,6 +58,7 @@ service cloud.firestore {
              (!('adminIds' in data) || (data.adminIds is list && data.adminIds.size() <= 20)) &&
              (!('lastMessage' in data) || (data.lastMessage is string && data.lastMessage.size() <= 500)) &&
              (!('lastMessageSenderId' in data) || (data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128)) &&
+             (!('lastMessageReadBy' in data) || (data.lastMessageReadBy is list && data.lastMessageReadBy.size() <= 100)) &&
              (!('lastMessageTimestamp' in data) || data.lastMessageTimestamp is timestamp) &&
              (!('typingUsers' in data) || (data.typingUsers is list && data.typingUsers.size() <= 20)) &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
@@ -321,7 +322,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidConversation(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'lastMessage', 'lastMessageSenderId', 'lastMessageTimestamp',
+                         'lastMessage', 'lastMessageSenderId', 'lastMessageReadBy', 'lastMessageTimestamp',
                          'typingUsers', 'updatedAt', 'title', 'groupAvatarUrl',
                          'participants', 'participantNames', 'participantAvatars', 'adminIds'
                        ]);

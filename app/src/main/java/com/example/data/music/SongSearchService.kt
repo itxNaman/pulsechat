@@ -2,12 +2,15 @@ package com.example.data.music
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class SongTrack(
@@ -22,17 +25,61 @@ data class SongTrack(
 
 object SongSearchService {
 
-    private val client: OkHttpClient by lazy {
+    private data class CachedEntry(
+        val tracks: List<SongTrack>,
+        val storedAtMs: Long
+    )
+
+    private const val CACHE_TTL_MS = 15L * 60L * 1000L
+    private const val MAX_CACHE_ENTRIES = 40
+    private const val DEFAULT_WARM_QUERY = "Trending Hits"
+
+    private val cache = ConcurrentHashMap<String, CachedEntry>()
+    private val warmMutex = Mutex()
+
+    internal val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .build()
+    }
+
+    fun getCachedSongs(query: String): List<SongTrack>? {
+        val key = normalizeCacheKey(query)
+        if (key.isBlank()) return null
+        val entry = cache[key] ?: return null
+        if (System.currentTimeMillis() - entry.storedAtMs > CACHE_TTL_MS) {
+            cache.remove(key)
+            return null
+        }
+        return entry.tracks
+    }
+
+    fun getDefaultCachedTracks(): List<SongTrack> {
+        return getCachedSongs(DEFAULT_WARM_QUERY)
+            ?: cache.values.firstOrNull {
+                System.currentTimeMillis() - it.storedAtMs <= CACHE_TTL_MS && it.tracks.isNotEmpty()
+            }?.tracks
+            ?: emptyList()
+    }
+
+    suspend fun warmDefaultCatalog(): List<SongTrack> {
+        getCachedSongs(DEFAULT_WARM_QUERY)?.let { return it }
+        return warmMutex.withLock {
+            getCachedSongs(DEFAULT_WARM_QUERY)?.let { return@withLock it }
+            searchSongs(DEFAULT_WARM_QUERY, limit = 15).getOrDefault(emptyList())
+        }
     }
 
     suspend fun searchSongs(query: String, limit: Int = 25): Result<List<SongTrack>> {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) {
             return Result.success(emptyList())
+        }
+
+        val cacheKey = normalizeCacheKey(cleanQuery)
+        getCachedSongs(cleanQuery)?.let { cached ->
+            return Result.success(cached)
         }
 
         return withContext(Dispatchers.IO) {
@@ -48,7 +95,7 @@ object SongSearchService {
                     .header("User-Agent", "PulseChat/1.0")
                     .build()
 
-                client.newCall(request).execute().use { response ->
+                httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(
                             IllegalStateException("Song catalog returned HTTP ${response.code}")
@@ -58,7 +105,9 @@ object SongSearchService {
                     if (body.isBlank()) {
                         return@withContext Result.success(emptyList())
                     }
-                    Result.success(parseItunesSearchJson(body))
+                    val parsed = parseItunesSearchJson(body)
+                    putCache(cacheKey, parsed)
+                    Result.success(parsed)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -66,6 +115,17 @@ object SongSearchService {
                 Result.failure(e)
             }
         }
+    }
+
+    private fun normalizeCacheKey(query: String): String =
+        query.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+
+    private fun putCache(key: String, tracks: List<SongTrack>) {
+        if (cache.size >= MAX_CACHE_ENTRIES) {
+            val oldestKey = cache.entries.minByOrNull { it.value.storedAtMs }?.key
+            if (oldestKey != null) cache.remove(oldestKey)
+        }
+        cache[key] = CachedEntry(tracks = tracks, storedAtMs = System.currentTimeMillis())
     }
 
     internal fun parseItunesSearchJson(jsonText: String): List<SongTrack> {

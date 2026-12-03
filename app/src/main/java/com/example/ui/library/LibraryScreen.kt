@@ -7,10 +7,11 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,20 +27,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -47,14 +53,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -63,6 +70,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,7 +106,6 @@ import com.example.data.model.UserProfile
 import com.example.data.repository.ChatRepository
 import com.example.service.StudyTimerController
 import com.example.ui.ai.StudyBuddyBottomSheet
-import com.example.ui.ai.StudyBuddyLauncherCard
 import com.example.ui.chat.UserAvatar
 import com.example.ui.profile.AVATAR_PRESETS
 import kotlinx.coroutines.delay
@@ -135,10 +142,13 @@ fun LibraryTabContent(
     var selectedSubjectName by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("study") }
     var timerNote by remember { mutableStateOf("") }
+    var showIntentionEditor by remember { mutableStateOf(false) }
+    var showSubjectSheet by remember { mutableStateOf(false) }
+    var showLogsAndSubjectsSheet by remember { mutableStateOf(false) }
     var showAddSubjectDialog by remember { mutableStateOf(false) }
     var quickLogSubject by remember { mutableStateOf<StudySubject?>(null) }
     var selectedFriendStatus by remember { mutableStateOf<StudyStatus?>(null) }
-    var selectedBottomSection by remember { mutableIntStateOf(0) } // 0 = Today's Log, 1 = My Subjects
+    var sheetSegmentIndex by remember { mutableIntStateOf(0) } // 0 = Today's Log, 1 = Subjects
     var showStudyBuddySheet by remember { mutableStateOf(false) }
     var studyBuddyInitialTab by remember { mutableIntStateOf(0) }
 
@@ -185,6 +195,7 @@ fun LibraryTabContent(
     val myTodayOtherSec = remember(myTodayLogs, todayKey) {
         myTodayLogs.filter { it.category != "study" }.sumOf { it.durationSeconds }
     }
+    val myTotalTodaySec = myTodayStudySec + myTodayOtherSec
 
     if (selectedFriendStatus != null) {
         FriendLibraryDetailDialog(
@@ -195,246 +206,254 @@ fun LibraryTabContent(
         )
     }
 
+    val effectiveSubjects = remember(mySubjects) {
+        if (mySubjects.isNotEmpty()) mySubjects
+        else listOf(
+            StudySubject(id = "default_math", name = "Math", category = "study"),
+            StudySubject(id = "default_gym", name = "Workout", category = "fitness"),
+            StudySubject(id = "default_proj", name = "Deep Project", category = "project")
+        )
+    }
+
+    val currentSubjectLabel = when {
+        timerState.isActive -> timerState.subjectName.ifBlank { "Focus Session" }
+        selectedSubjectName.isNotBlank() -> selectedSubjectName
+        else -> "General Study"
+    }
+    val currentCategoryKey = if (timerState.isActive) timerState.category else selectedCategory
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .testTag("library_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Editorial Studio Header (calm, candid summary strip)
+        // 1. Calm Studio Top Strip (clean title + clickable Today pill)
         item {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Focus Studio",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (activeFriendsCount > 0) Color(0xFF16A34A)
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                                    if (activeFriendsCount > 0) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                                 )
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = when (activeFriendsCount) {
                                 0 -> "Quiet studio right now"
-                                1 -> "1 friend in focus"
-                                else -> "$activeFriendsCount friends in focus"
+                                1 -> "1 friend focusing now"
+                                else -> "$activeFriendsCount friends focusing now"
                             },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Medium
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Focus Studio",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable {
+                            sheetSegmentIndex = 0
+                            showLogsAndSubjectsSheet = true
+                        }
+                        .testTag("library_today_summary_pill")
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.End
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "TODAY",
-                            style = MaterialTheme.typography.labelSmall,
-                            letterSpacing = 0.8.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = formatDurationCompact(myTodayStudySec + myTodayOtherSec),
-                            style = MaterialTheme.typography.titleMedium,
+                            text = formatDurationCompact(myTotalTodaySec),
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
         }
 
-        // 2. Refined Unified Focus Timer Card
+        // 2. Centered Airy Focus Stage (Zero clutter, 1 subject pill + big tabular timer + 1 CTA)
         item {
             val isRunning = timerState.isRunning
             val displayElapsedSec = timerState.currentElapsedSeconds(nowMs)
-            val cardBrush = Brush.verticalGradient(
+            val heroBrush = Brush.verticalGradient(
                 colors = if (isRunning) {
                     listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                         MaterialTheme.colorScheme.secondary.copy(alpha = 0.06f)
                     )
                 } else {
                     listOf(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                        MaterialTheme.colorScheme.surfaceContainerLow
                     )
                 }
             )
 
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = Color.Transparent,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isRunning) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)
+                    }
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(
-                        width = 1.dp,
-                        color = if (isRunning) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(24.dp)
-                    )
-                    .background(cardBrush, RoundedCornerShape(24.dp))
+                    .background(heroBrush, RoundedCornerShape(28.dp))
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
+                        .padding(horizontal = 24.dp, vertical = 26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    // Single interactive Subject Selector Pill
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable(enabled = !timerState.isActive) { showSubjectSheet = true }
+                            .testTag("library_subject_selector_pill")
                     ) {
-                        val activeBadge = when {
-                            timerState.isRunning -> "LIVE IN BACKGROUND"
-                            timerState.isActive -> "PAUSED"
-                            else -> "READY"
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (timerState.isRunning) Color(0xFF16A34A).copy(alpha = 0.14f)
-                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = activeBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (timerState.isRunning) Color(0xFF16A34A)
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            Icon(
+                                imageVector = categoryIcon(currentCategoryKey),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
                             )
-                        }
-
-                        if (!timerState.isActive) {
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "${formatDurationCompact(myTodayStudySec)} study • ${formatDurationCompact(myTodayOtherSec)} active",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = currentSubjectLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            if (!timerState.isActive) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Choose subject",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
                     Text(
                         text = formatHms(displayElapsedSec),
-                        style = MaterialTheme.typography.displaySmall.copy(
+                        style = MaterialTheme.typography.displayMedium.copy(
                             fontFeatureSettings = "tnum",
-                            letterSpacing = 1.5.sp
+                            letterSpacing = 2.sp
                         ),
                         fontWeight = FontWeight.Bold,
-                        color = if (timerState.isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.testTag("library_timer_display")
                     )
 
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    val activeSubtitle = if (timerState.isActive) {
-                        "${StudyCategory.fromKey(timerState.category).label} • ${timerState.subjectName}"
-                    } else if (selectedSubjectName.isNotBlank()) {
-                        "${StudyCategory.fromKey(selectedCategory).label} • $selectedSubjectName"
-                    } else {
-                        "Pick a subject, fitness, or project"
-                    }
-                    Text(
-                        text = activeSubtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     if (!timerState.isActive) {
-                        val quickPicks = if (mySubjects.isNotEmpty()) {
-                            mySubjects
-                        } else {
-                            listOf(
-                                StudySubject(id = "default_math", name = "Math", category = "study"),
-                                StudySubject(id = "default_gym", name = "Workout", category = "fitness"),
-                                StudySubject(id = "default_proj", name = "My Project", category = "project")
+                        if (showIntentionEditor) {
+                            OutlinedTextField(
+                                value = timerNote,
+                                onValueChange = { if (it.length <= 100) timerNote = it },
+                                placeholder = { Text("Intention for this session...") },
+                                singleLine = true,
+                                trailingIcon = {
+                                    IconButton(onClick = { showIntentionEditor = false }) {
+                                        Icon(Icons.Default.Check, contentDescription = "Done")
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .testTag("library_timer_note_input")
                             )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            quickPicks.forEach { subj ->
-                                FilterChip(
-                                    selected = selectedSubjectName == subj.name && selectedCategory == subj.category,
-                                    onClick = {
-                                        selectedSubjectName = subj.name
-                                        selectedCategory = subj.category
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = categoryIcon(subj.category),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    label = { Text(subj.name) }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { showIntentionEditor = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.EditNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = timerNote.ifBlank { "Add an intention (optional)" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (timerNote.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            FilterChip(
-                                selected = false,
-                                onClick = { showAddSubjectDialog = true },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text("New") },
-                                modifier = Modifier.testTag("library_add_subject_inline")
-                            )
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        OutlinedTextField(
-                            value = timerNote,
-                            onValueChange = { if (it.length <= 120) timerNote = it },
-                            placeholder = { Text("Intention for this session (optional)") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-                                unfocusedBorderColor = Color.Transparent
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("library_timer_note_input")
+                    } else {
+                        Text(
+                            text = when {
+                                timerState.note.isNotBlank() -> timerState.note
+                                timerState.isRunning -> "Session active in background"
+                                else -> "Paused"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
 
-                        Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
+                    if (!timerState.isActive) {
                         Button(
                             onClick = {
                                 val targetName = selectedSubjectName.ifBlank { "General Study" }
@@ -456,20 +475,20 @@ fun LibraryTabContent(
                                 )
                                 Toast.makeText(context, "Focus session live", Toast.LENGTH_SHORT).show()
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .height(52.dp)
                                 .testTag("library_start_timer_button")
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Start Focus Timer", fontWeight = FontWeight.SemiBold)
+                            Text("Start Focus", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         }
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedButton(
@@ -480,10 +499,10 @@ fun LibraryTabContent(
                                         StudyTimerController.resumeTimer(context, friendUids)
                                     }
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .height(50.dp)
                                     .testTag("library_pause_resume_button")
                             ) {
                                 Icon(
@@ -499,12 +518,13 @@ fun LibraryTabContent(
                                 onClick = {
                                     StudyTimerController.stopAndSave(context, friendUids)
                                     timerNote = ""
-                                    Toast.makeText(context, "Saved to today's log", Toast.LENGTH_SHORT).show()
+                                    showIntentionEditor = false
+                                    Toast.makeText(context, "Session saved", Toast.LENGTH_SHORT).show()
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
-                                    .weight(1.3f)
-                                    .height(48.dp)
+                                    .weight(1.25f)
+                                    .height(50.dp)
                                     .testTag("library_finish_save_button")
                             ) {
                                 Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -516,7 +536,11 @@ fun LibraryTabContent(
                                 onClick = { StudyTimerController.discard(context, friendUids) },
                                 modifier = Modifier.testTag("library_discard_timer_button")
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Discard Timer", tint = MaterialTheme.colorScheme.error)
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Discard Timer",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
                             }
                         }
                     }
@@ -524,66 +548,93 @@ fun LibraryTabContent(
             }
         }
 
-        // 2b. AI Study Buddy Card (Ask Buddy + Notes Photo + Practice Quiz)
+        // 3. Calm Compact AI Study Tools & Logs Bar
         item {
-            StudyBuddyLauncherCard(
-                selectedSubjectName = selectedSubjectName,
-                onOpenTutor = {
-                    studyBuddyInitialTab = 0
-                    showStudyBuddySheet = true
-                },
-                onOpenQuiz = {
-                    studyBuddyInitialTab = 1
-                    showStudyBuddySheet = true
-                }
-            )
-        }
-
-        // 3. Candid Friends Row (horizontal cards instead of cluttered stacked banners)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = "Friends Desk",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (friendStatuses.isNotEmpty()) {
-                        Text(
-                            text = "Tap a friend for today's breakdown",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
                         )
-                    }
-                }
-
-                if (friendStatuses.isEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Study Buddy",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                sheetSegmentIndex = 0
+                                showLogsAndSubjectsSheet = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.testTag("library_manage_sheet_button")
                         ) {
-                            Icon(Icons.Default.School, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = "When friends start a timer or log subjects, they appear candidly right here.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text("Logs (${myTodayLogs.size})")
                         }
                     }
-                } else {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        FilledTonalButton(
+                            onClick = {
+                                studyBuddyInitialTab = 0
+                                showStudyBuddySheet = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("library_ai_tutor_button")
+                        ) {
+                            Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Ask AI")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                studyBuddyInitialTab = 1
+                                showStudyBuddySheet = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("library_ai_quiz_button")
+                        ) {
+                            Icon(Icons.Default.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Quick Quiz")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Compact Friends Desk (shows serene compact tiles only when friends exist)
+        if (friendStatuses.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Studying With You",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(friendStatuses, key = { it.userId }) { status ->
                             CandidFriendTile(
                                 status = status,
@@ -597,29 +648,128 @@ fun LibraryTabContent(
             }
         }
 
-        // 4. Clean 2-Segment Toggle: Today's Log vs My Subjects (zero scroll bloat!)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    // Subject Selector Sheet (clean picker + quick-add)
+    if (showSubjectSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSubjectSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f)) {
-                        SegmentedButton(
-                            selected = selectedBottomSection == 0,
-                            onClick = { selectedBottomSection = 0 },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            label = { Text("Today's Log (${myTodayLogs.size})", maxLines = 1) }
+                    Text(
+                        text = "Choose Focus Topic",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            showSubjectSheet = false
+                            showAddSubjectDialog = true
+                        },
+                        modifier = Modifier.testTag("library_add_subject_inline")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("New")
+                    }
+                }
+
+                effectiveSubjects.forEach { subj ->
+                    val isSelected = selectedSubjectName == subj.name && selectedCategory == subj.category
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = if (isSelected) {
+                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                selectedSubjectName = subj.name
+                                selectedCategory = subj.category
+                                showSubjectSheet = false
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = categoryIcon(subj.category),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(subj.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    StudyCategory.fromKey(subj.category).label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(Icons.Default.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Today's Logs & Subjects Management Sheet (keeps main canvas clutter-free!)
+    if (showLogsAndSubjectsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showLogsAndSubjectsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Studio Activity",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
                         )
-                        SegmentedButton(
-                            selected = selectedBottomSection == 1,
-                            onClick = { selectedBottomSection = 1 },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            label = { Text("Subjects (${mySubjects.size})", maxLines = 1) }
+                        Text(
+                            text = "${formatDurationCompact(myTodayStudySec)} study · ${formatDurationCompact(myTodayOtherSec)} active today",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
                     IconButton(
                         onClick = { showAddSubjectDialog = true },
                         modifier = Modifier
@@ -629,76 +779,91 @@ fun LibraryTabContent(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
-                            contentDescription = "New Subject or Activity",
+                            contentDescription = "New Subject",
                             tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
-            }
-        }
 
-        if (selectedBottomSection == 0) {
-            if (myTodayLogs.isEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "No completed sessions logged yet today. Start the focus timer above or switch to Subjects to quick-log.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                }
-            } else {
-                items(myTodayLogs, key = { it.id }) { log ->
-                    StudyLogRow(log = log)
-                }
-            }
-        } else {
-            if (mySubjects.isEmpty()) {
-                item {
-                    OutlinedButton(
-                        onClick = { showAddSubjectDialog = true },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Add Math, Fitness, or a Project")
-                    }
-                }
-            } else {
-                items(mySubjects, key = { it.id }) { subject ->
-                    SubjectManageCard(
-                        subject = subject,
-                        onStartTimer = {
-                            selectedSubjectName = subject.name
-                            selectedCategory = subject.category
-                            StudyTimerController.startTimer(
-                                context = context,
-                                subjectName = subject.name,
-                                category = subject.category,
-                                note = timerNote,
-                                friendUids = friendUids
-                            )
-                            Toast.makeText(context, "Started ${subject.name} timer", Toast.LENGTH_SHORT).show()
-                        },
-                        onQuickLog = { quickLogSubject = subject },
-                        onDelete = {
-                            scope.launch {
-                                repository.deleteStudySubject(subject.id)
-                            }
-                        }
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = sheetSegmentIndex == 0,
+                        onClick = { sheetSegmentIndex = 0 },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        label = { Text("Today (${myTodayLogs.size})") }
+                    )
+                    SegmentedButton(
+                        selected = sheetSegmentIndex == 1,
+                        onClick = { sheetSegmentIndex = 1 },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        label = { Text("Subjects (${mySubjects.size})") }
                     )
                 }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (sheetSegmentIndex == 0) {
+                        if (myTodayLogs.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "No completed sessions logged yet today.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 12.dp)
+                                )
+                            }
+                        } else {
+                            items(myTodayLogs, key = { it.id }) { log ->
+                                StudyLogRow(log = log)
+                            }
+                        }
+                    } else {
+                        if (mySubjects.isEmpty()) {
+                            item {
+                                OutlinedButton(
+                                    onClick = { showAddSubjectDialog = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Add Math, Fitness, or a Project")
+                                }
+                            }
+                        } else {
+                            items(mySubjects, key = { it.id }) { subject ->
+                                SubjectManageCard(
+                                    subject = subject,
+                                    onStartTimer = {
+                                        selectedSubjectName = subject.name
+                                        selectedCategory = subject.category
+                                        showLogsAndSubjectsSheet = false
+                                        StudyTimerController.startTimer(
+                                            context = context,
+                                            subjectName = subject.name,
+                                            category = subject.category,
+                                            note = timerNote,
+                                            friendUids = friendUids
+                                        )
+                                        Toast.makeText(context, "Started ${subject.name}", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onQuickLog = { quickLogSubject = subject },
+                                    onDelete = {
+                                        scope.launch {
+                                            repository.deleteStudySubject(subject.id)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
-
-        item { Spacer(modifier = Modifier.height(48.dp)) }
     }
 
     if (showAddSubjectDialog) {
@@ -786,10 +951,11 @@ private fun CandidFriendTile(
 
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = if (status.studying) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        color = if (status.studying) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
         modifier = Modifier
-            .width(156.dp)
+            .width(148.dp)
             .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .testTag("friend_library_card_${status.userId}")
@@ -799,13 +965,13 @@ private fun CandidFriendTile(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(contentAlignment = Alignment.BottomEnd) {
-                UserAvatar(name = status.displayName, avatarKey = status.avatarUrl, size = 50)
+                UserAvatar(name = status.displayName, avatarKey = status.avatarUrl, size = 46)
                 if (status.studying) {
                     Box(
                         modifier = Modifier
-                            .size(13.dp)
+                            .size(12.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF16A34A))
+                            .background(MaterialTheme.colorScheme.primary)
                             .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
                     )
                 }
@@ -827,7 +993,7 @@ private fun CandidFriendTile(
             if (status.studying && status.sessionStartedAtMs > 0L) {
                 val elapsed = ((nowMs - status.sessionStartedAtMs) / 1000L).coerceAtLeast(0L)
                 Text(
-                    text = status.currentSubject.ifBlank { "Studying" },
+                    text = status.currentSubject.ifBlank { "Focusing" },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
@@ -837,12 +1003,12 @@ private fun CandidFriendTile(
                 Text(
                     text = formatHms(elapsed),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color(0xFF16A34A),
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
                 )
             } else {
                 Text(
-                    text = if (totalTodaySec > 0L) "${formatDurationCompact(totalTodaySec)} today" else "Idle today",
+                    text = if (totalTodaySec > 0L) "${formatDurationCompact(totalTodaySec)} today" else "Idle",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -1066,7 +1232,7 @@ private fun SubjectManageCard(
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1148,7 +1314,7 @@ private fun AddSubjectDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Subject, Fitness or Project", fontWeight = FontWeight.Bold) },
+        title = { Text("Add Focus Topic", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(

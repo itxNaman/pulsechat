@@ -9,24 +9,52 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.ChatMessage
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "PulseAiViewModel"
-private const val AI_MODEL_NAME = "gemini-3.8-flash"
-private const val AI_TIMEOUT_MS = 60_000L
+private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+    "try again"
+)
 
 sealed interface AiTextUiState {
     data object Idle : AiTextUiState
@@ -69,9 +97,15 @@ data class StudyBuddyTurn(
 
 class PulseAiViewModel : ViewModel() {
 
-    private val generalModel by lazy {
+    private fun createGeneralModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = AI_MODEL_NAME,
+            modelName = modelName,
+            generationConfig = generationConfig {
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
             systemInstruction = content {
                 text(
                     "You are PulseChat's helpful built-in AI assistant. " +
@@ -79,9 +113,12 @@ class PulseAiViewModel : ViewModel() {
                 )
             }
         )
-    }
 
-    private val smartReplyModel by lazy {
+    private val primaryGeneralModel by lazy { createGeneralModel(PRIMARY_MODEL, ThinkingLevel.LOW) }
+    private val fallbackGeneralModel by lazy { createGeneralModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
+
+    // Latency-sensitive Smart Reply & Polish Draft: Flash-Lite MINIMAL primary -> Hydrogen LOW failover
+    private fun createSmartReplyModel(modelName: String, level: ThinkingLevel): GenerativeModel {
         val schema = Schema.obj(
             properties = mapOf(
                 "replies" to Schema.array(
@@ -90,16 +127,23 @@ class PulseAiViewModel : ViewModel() {
                 )
             )
         )
-        Firebase.ai.generativeModel(
-            modelName = AI_MODEL_NAME,
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             }
         )
     }
 
-    private val studyQuizModel by lazy {
+    private val primarySmartReplyModel by lazy { createSmartReplyModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
+    private val fallbackSmartReplyModel by lazy { createSmartReplyModel(PRIMARY_MODEL, ThinkingLevel.LOW) }
+
+    private fun createQuizModel(modelName: String, level: ThinkingLevel): GenerativeModel {
         val questionSchema = Schema.obj(
             properties = mapOf(
                 "question" to Schema.string(description = "Clear practice question"),
@@ -120,14 +164,21 @@ class PulseAiViewModel : ViewModel() {
                 )
             )
         )
-        Firebase.ai.generativeModel(
-            modelName = AI_MODEL_NAME,
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = quizSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             }
         )
     }
+
+    private val primaryQuizModel by lazy { createQuizModel(PRIMARY_MODEL, ThinkingLevel.LOW) }
+    private val fallbackQuizModel by lazy { createQuizModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
 
     private val _summaryState = MutableStateFlow<AiTextUiState>(AiTextUiState.Idle)
     val summaryState: StateFlow<AiTextUiState> = _summaryState.asStateFlow()
@@ -160,6 +211,86 @@ class PulseAiViewModel : ViewModel() {
         _studyBuddyState.value = AiTextUiState.Idle
     }
 
+    private fun isTokenAttestationError(e: Throwable): Boolean {
+        val msg = e.message.orEmpty().lowercase()
+        return "app check" in msg || "appcheck" in msg || "invalid token" in msg || "attestation" in msg
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        val msg = e.message.orEmpty().lowercase()
+        if (isTokenAttestationError(e) || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) {
+            return false
+        }
+        if (e is ServerException) {
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in msg }
+        }
+        return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+            TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in msg }
+    }
+
+    private suspend fun <T> executeWithFreshTokenRetry(
+        model: GenerativeModel,
+        timeoutMs: Long,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        return try {
+            withTimeout(timeoutMs) { block(model) }
+        } catch (e: TimeoutCancellationException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isTokenAttestationError(e)) {
+                Log.w(TAG, "Detected App Check token error; forcing one-time token refresh and retry", e)
+                runCatching { FirebaseAppCheck.getInstance().getAppCheckToken(true).await() }
+                delay(250L)
+                withTimeout(timeoutMs) { block(model) }
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return executeWithFreshTokenRetry(primary, PRIMARY_TIMEOUT_MS, block)
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; switching to fallback", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            currentCoroutineContext().ensureActive()
+            delay(300L)
+            Log.w(TAG, "Primary model hit transient error (${e.message}); switching to fallback", e)
+        }
+        return executeWithFreshTokenRetry(fallback, FALLBACK_TIMEOUT_MS, block)
+    }
+
+    private fun readableAiError(e: Exception, defaultMsg: String): String {
+        val raw = e.localizedMessage.orEmpty()
+        val low = raw.lowercase()
+        return when {
+            isTokenAttestationError(e) || "403" in low ->
+                "App verification token couldn't be validated on this build. Check your connection and tap Retry."
+            TRANSIENT_SERVER_ERROR_PHRASES.any { it in low } || "503" in low || "429" in low ->
+                "AI servers are busy right now. Please tap to try again in a few seconds."
+            raw.isNotBlank() -> raw
+            else -> defaultMsg
+        }
+    }
+
     fun summarizeChat(
         messages: List<ChatMessage>,
         currentUserId: String,
@@ -175,7 +306,6 @@ class PulseAiViewModel : ViewModel() {
 
         viewModelScope.launch {
             _summaryState.value = AiTextUiState.Loading
-            val accumulated = StringBuilder()
             try {
                 val prompt = """
                     Summarize the recent conversation in "$chatTitle".
@@ -189,15 +319,17 @@ class PulseAiViewModel : ViewModel() {
                     $transcript
                 """.trimIndent()
 
-                withTimeout(AI_TIMEOUT_MS) {
-                    generalModel.generateContentStream(prompt).collect { chunk ->
-                        accumulated.append(chunk.text.orEmpty())
-                        if (accumulated.isNotBlank()) {
+                val finalText = runWithFallback(primaryGeneralModel, fallbackGeneralModel) { model ->
+                    val accumulated = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            accumulated.append(delta)
                             _summaryState.value = AiTextUiState.Streaming(accumulated.toString())
                         }
                     }
+                    accumulated.toString().trim()
                 }
-                val finalText = accumulated.toString().trim()
                 if (finalText.isNotEmpty()) {
                     _summaryState.value = AiTextUiState.Success(finalText)
                 } else {
@@ -206,14 +338,14 @@ class PulseAiViewModel : ViewModel() {
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Chat summary timed out", e)
                 _summaryState.value = AiTextUiState.Error(
-                    "Summary timed out after 60 seconds. Please try again."
+                    "Summary timed out. Please try again."
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Chat summary failed", e)
                 _summaryState.value = AiTextUiState.Error(
-                    e.localizedMessage ?: "Could not summarize conversation."
+                    readableAiError(e, "Could not summarize conversation.")
                 )
             }
         }
@@ -243,11 +375,17 @@ class PulseAiViewModel : ViewModel() {
                     $transcript
                 """.trimIndent()
 
-                val response = withTimeout(AI_TIMEOUT_MS) {
-                    smartReplyModel.generateContent(prompt)
+                val jsonText = runWithFallback(primarySmartReplyModel, fallbackSmartReplyModel) { model ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        buffer.append(chunk.text.orEmpty())
+                    }
+                    buffer.toString()
                 }
-                val jsonText = response.text
-                    ?: throw IllegalStateException("Empty smart reply response.")
+                if (jsonText.isBlank()) {
+                    _smartReplyState.value = SmartReplyUiState.Error("Empty smart reply response.")
+                    return@launch
+                }
                 val json = JSONObject(jsonText)
                 val arr = json.getJSONArray("replies")
                 val replies = (0 until arr.length())
@@ -271,7 +409,7 @@ class PulseAiViewModel : ViewModel() {
             } catch (e: Exception) {
                 Log.e(TAG, "Smart reply generation failed", e)
                 _smartReplyState.value = SmartReplyUiState.Error(
-                    e.localizedMessage ?: "Failed to generate smart replies."
+                    readableAiError(e, "Failed to generate smart replies.")
                 )
             }
         }
@@ -299,11 +437,14 @@ class PulseAiViewModel : ViewModel() {
                     appendLine("\nDraft to polish:\n$clean")
                 }
 
-                val response = withTimeout(AI_TIMEOUT_MS) {
-                    generalModel.generateContent(prompt)
+                val polished = runWithFallback(fallbackGeneralModel, primaryGeneralModel) { model ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        buffer.append(chunk.text.orEmpty())
+                    }
+                    buffer.toString().trim()
                 }
-                val polished = response.text?.trim()
-                if (!polished.isNullOrBlank()) {
+                if (polished.isNotBlank()) {
                     _polishDraftState.value = AiTextUiState.Success(polished)
                     onPolished(polished)
                 } else {
@@ -317,7 +458,7 @@ class PulseAiViewModel : ViewModel() {
             } catch (e: Exception) {
                 Log.e(TAG, "Polish draft failed", e)
                 _polishDraftState.value = AiTextUiState.Error(
-                    e.localizedMessage ?: "Could not polish draft."
+                    readableAiError(e, "Could not polish draft.")
                 )
             }
         }
@@ -345,7 +486,6 @@ class PulseAiViewModel : ViewModel() {
 
         viewModelScope.launch {
             _studyBuddyState.value = AiTextUiState.Loading
-            val accumulated = StringBuilder()
             try {
                 val subjectContext = if (subjectName.isNotBlank()) {
                     "Subject/Focus area: $subjectName ($category)."
@@ -358,9 +498,10 @@ class PulseAiViewModel : ViewModel() {
                     Explain concepts step-by-step using clear formatting, helpful examples, and short sections.
                 """.trimIndent()
 
-                withTimeout(AI_TIMEOUT_MS) {
+                val answer = runWithFallback(primaryGeneralModel, fallbackGeneralModel) { model ->
+                    val accumulated = StringBuilder()
                     val stream = if (noteBitmap != null) {
-                        generalModel.generateContentStream(
+                        model.generateContentStream(
                             content {
                                 text("$systemContext\n\nStudent question: $cleanQuestion")
                                 image(noteBitmap)
@@ -378,19 +519,20 @@ class PulseAiViewModel : ViewModel() {
                                 )
                             }
                         }
-                        val chat = generalModel.startChat(history = historyContent)
+                        val chat = model.startChat(history = historyContent)
                         chat.sendMessageStream(cleanQuestion)
                     }
 
                     stream.collect { chunk ->
-                        accumulated.append(chunk.text.orEmpty())
-                        if (accumulated.isNotBlank()) {
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            accumulated.append(delta)
                             _studyBuddyState.value = AiTextUiState.Streaming(accumulated.toString())
                         }
                     }
+                    accumulated.toString().trim()
                 }
 
-                val answer = accumulated.toString().trim()
                 if (answer.isNotEmpty()) {
                     _studyBuddyTurns.value = _studyBuddyTurns.value + StudyBuddyTurn(
                         id = "ai_${System.currentTimeMillis()}",
@@ -404,14 +546,14 @@ class PulseAiViewModel : ViewModel() {
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Study Buddy timed out", e)
                 _studyBuddyState.value = AiTextUiState.Error(
-                    "Study Buddy timed out after 60 seconds. Please try again."
+                    "Study Buddy timed out. Please try again."
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Study Buddy failed", e)
                 _studyBuddyState.value = AiTextUiState.Error(
-                    e.localizedMessage ?: "Study Buddy could not answer right now."
+                    readableAiError(e, "Study Buddy could not answer right now.")
                 )
             }
         }
@@ -432,11 +574,17 @@ class PulseAiViewModel : ViewModel() {
                     Each question must have 4 concise answer options, a valid 0-based correctIndex (0..3), and a brief explanation.
                 """.trimIndent()
 
-                val response = withTimeout(AI_TIMEOUT_MS) {
-                    studyQuizModel.generateContent(prompt)
+                val jsonText = runWithFallback(primaryQuizModel, fallbackQuizModel) { model ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        buffer.append(chunk.text.orEmpty())
+                    }
+                    buffer.toString()
                 }
-                val jsonText = response.text
-                    ?: throw IllegalStateException("Quiz model returned empty response.")
+                if (jsonText.isBlank()) {
+                    _studyQuizState.value = StudyQuizUiState.Error("Quiz model returned empty response.")
+                    return@launch
+                }
                 val root = JSONObject(jsonText)
                 val topic = root.optString("topic", topicLabel).ifBlank { topicLabel }
                 val qArr = root.getJSONArray("questions")
@@ -466,14 +614,14 @@ class PulseAiViewModel : ViewModel() {
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Quiz generation timed out", e)
                 _studyQuizState.value = StudyQuizUiState.Error(
-                    "Quiz generation timed out after 60 seconds. Please try again."
+                    "Quiz generation timed out. Please try again."
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Quiz generation failed", e)
                 _studyQuizState.value = StudyQuizUiState.Error(
-                    e.localizedMessage ?: "Failed to generate practice quiz."
+                    readableAiError(e, "Failed to generate practice quiz.")
                 )
             }
         }
