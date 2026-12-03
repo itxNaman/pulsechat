@@ -61,6 +61,7 @@ fun MyApplicationTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     circadianEnabled: Boolean = true,
+    circadianMode: CircadianMode = CircadianMode.AUTO,
     hapticsEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
@@ -74,12 +75,14 @@ fun MyApplicationTheme(
     }
     val circadianMood = rememberCircadianMood(
         enabled = circadianEnabled,
-        isDarkTheme = darkTheme
+        isDarkTheme = darkTheme,
+        modeOverride = circadianMode
     )
 
     CompositionLocalProvider(
         LocalAmbientUiSettings provides AmbientUiSettings(
             circadianEnabled = circadianEnabled,
+            circadianMode = circadianMode,
             hapticsEnabled = hapticsEnabled,
             isDarkTheme = darkTheme,
             circadianMood = circadianMood

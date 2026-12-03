@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -42,7 +43,7 @@ fun rememberAmbientHaptic(): (HapticFeedbackType) -> Unit {
 }
 
 /**
- * Serene, smooth infinite breathing dot for live focus timers and online friend presence.
+ * Visible, serene infinite breathing dot + halo ring for active focus timers and live peer presence.
  */
 @Composable
 fun BreathingPulseDot(
@@ -54,7 +55,7 @@ fun BreathingPulseDot(
     testTag: String? = null
 ) {
     val boxModifier = modifier
-        .size(dotSize * 2.1f)
+        .size(dotSize * 2.8f)
         .let { if (testTag != null) it.testTag(testTag) else it }
 
     Box(
@@ -63,31 +64,33 @@ fun BreathingPulseDot(
     ) {
         if (isPulsing) {
             val transition = rememberInfiniteTransition(label = "breathing_pulse_dot")
-            val scale by transition.animateFloat(
-                initialValue = 1.0f,
-                targetValue = 2.05f,
+            val progress by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                    animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
                     repeatMode = RepeatMode.Restart
                 ),
-                label = "pulse_halo_scale"
-            )
-            val alpha by transition.animateFloat(
-                initialValue = 0.52f,
-                targetValue = 0.0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "pulse_halo_alpha"
+                label = "pulse_halo_progress"
             )
 
             Canvas(modifier = Modifier.matchParentSize()) {
-                val baseRadius = dotSize.toPx() * 0.5f
+                val minRadius = dotSize.toPx() * 0.48f
+                val maxRadius = (size.minDimension * 0.48f).coerceAtLeast(minRadius + 2f)
+                val radius = minRadius + (maxRadius - minRadius) * progress
+                val alpha = (1f - progress) * 0.72f
+                val center = Offset(size.width * 0.5f, size.height * 0.5f)
+
+                drawCircle(
+                    color = color.copy(alpha = alpha * 0.38f),
+                    radius = radius,
+                    center = center
+                )
                 drawCircle(
                     color = color.copy(alpha = alpha),
-                    radius = (baseRadius * scale).coerceAtMost(size.minDimension * 0.5f),
-                    center = Offset(size.width * 0.5f, size.height * 0.5f)
+                    radius = radius,
+                    center = center,
+                    style = Stroke(width = 1.6.dp.toPx())
                 )
             }
         }
@@ -105,7 +108,7 @@ fun BreathingPulseDot(
 }
 
 /**
- * Gentle multi-second breathing radial aura behind active focus timers.
+ * Visible multi-second breathing radial aurora + pulsing halo ring behind active focus timers.
  */
 @Composable
 fun BreathingFocusAura(
@@ -120,7 +123,7 @@ fun BreathingFocusAura(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 3400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "focus_aura_breath"
@@ -131,9 +134,9 @@ fun BreathingFocusAura(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
         val minDim = minOf(w, h)
-        val radius = minDim * (0.48f + 0.14f * breathFraction)
-        val primaryAlpha = 0.14f + 0.12f * breathFraction
-        val secondaryAlpha = 0.06f + 0.08f * breathFraction
+        val radius = minDim * (0.42f + 0.14f * breathFraction)
+        val primaryAlpha = 0.22f + 0.16f * breathFraction
+        val secondaryAlpha = 0.10f + 0.10f * breathFraction
         val center = Offset(w * 0.5f, h * 0.5f)
 
         drawCircle(
@@ -144,10 +147,17 @@ fun BreathingFocusAura(
                     Color.Transparent
                 ),
                 center = center,
-                radius = radius
+                radius = radius * 1.25f
             ),
-            radius = radius,
+            radius = radius * 1.25f,
             center = center
+        )
+
+        drawCircle(
+            color = primaryColor.copy(alpha = 0.16f + 0.20f * breathFraction),
+            radius = radius * 0.72f,
+            center = center,
+            style = Stroke(width = 1.5.dp.toPx())
         )
     }
 }

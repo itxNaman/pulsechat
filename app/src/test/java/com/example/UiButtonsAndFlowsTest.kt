@@ -28,19 +28,12 @@ import com.example.ota.AppReleaseInfo
 import com.example.ota.OtaDownloadState
 import com.example.ota.ReleaseAdminConfig
 import com.example.ota.UpdateAvailableDialog
-import com.example.ai.AiTextUiState
-import com.example.ai.PulseAiViewModel
-import com.example.ai.SmartReplyUiState
-import com.example.ai.StudyQuizQuestion
-import com.example.ai.StudyQuizUiState
 import com.example.data.model.StatusNote
 import com.example.data.model.StudySubject
 import com.example.data.model.isActiveAt
 import com.example.data.music.SongSearchService
-import com.example.ui.ai.SmartReplyAiBar
-import com.example.ui.ai.StudyBuddyBottomSheet
+import com.example.data.music.SpotifyService
 import com.example.ui.auth.AuthScreen
-import com.example.util.AppCheckProviderMode
 import com.example.ui.call.CallLogsTabContent
 import com.example.data.model.StudyStatus
 import com.example.ui.chat.ChatScreen
@@ -50,6 +43,7 @@ import com.example.ui.library.LibraryTabContent
 import com.example.ui.notes.FriendNotePlayerSheet
 import com.example.ui.profile.CompleteProfileScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.theme.CircadianMode
 import com.example.ui.theme.CircadianPhase
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.circadianMoodForHour
@@ -352,7 +346,7 @@ class UiButtonsAndFlowsTest {
     }
 
     @Test
-    fun drawingPadDialog_colorAndCaptionAndCloseWork() {
+    fun drawingPadDialog_advancedToolsShapesRedoAndBgWork() {
         var dismissed = false
         composeRule.setContent {
             MyApplicationTheme {
@@ -364,6 +358,13 @@ class UiButtonsAndFlowsTest {
             }
         }
 
+        composeRule.onNodeWithTag("drawing_bg_obsidian").performClick()
+        composeRule.onNodeWithTag("drawing_tool_glow").performClick()
+        composeRule.onNodeWithTag("drawing_tool_arrow").performClick()
+        composeRule.onNodeWithTag("drawing_tool_circle").performClick()
+        composeRule.onNodeWithTag("drawing_redo_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawing_width_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawing_opacity_slider").assertIsDisplayed()
         composeRule.onNodeWithTag("drawing_color_2").performClick()
         composeRule.onNodeWithTag("drawing_caption_input").performTextInput("Quick diagram")
         composeRule.onNodeWithTag("drawing_close_button").performClick()
@@ -527,16 +528,16 @@ class UiButtonsAndFlowsTest {
     }
 
     @Test
-    fun chatScreen_aiSummarizeAndPolishButtonsWork() {
+    fun chatScreen_andFocusStudio_haveNoAiUi() {
         val conv = Conversation(
-            id = "dm_ai_1",
+            id = "dm_no_ai_1",
             type = "direct",
             participants = listOf("uid_me", "uid_alex"),
             participantNames = mapOf("uid_me" to "Naman", "uid_alex" to "Alex")
         )
         val msg = ChatMessage(
-            id = "msg_ai_1",
-            conversationId = "dm_ai_1",
+            id = "msg_no_ai_1",
+            conversationId = "dm_no_ai_1",
             senderId = "uid_alex",
             senderName = "Alex",
             text = "Are we still meeting at 6pm for calculus prep?",
@@ -546,7 +547,7 @@ class UiButtonsAndFlowsTest {
         composeRule.setContent {
             MyApplicationTheme {
                 ChatScreen(
-                    conversationId = "dm_ai_1",
+                    conversationId = "dm_no_ai_1",
                     currentUserId = "uid_me",
                     conversation = conv,
                     allConversations = listOf(conv),
@@ -559,21 +560,14 @@ class UiButtonsAndFlowsTest {
             }
         }
 
-        // Smart Reply chip trigger visible before typing
-        composeRule.onNodeWithTag("chat_smart_reply_button").assertIsDisplayed().assertIsEnabled()
-
-        // AI Summary icon in top bar opens summary sheet
-        composeRule.onNodeWithTag("chat_ai_summarize_button").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("chat_ai_summary_sheet").assertIsDisplayed()
-        composeRule.onNodeWithText("AI Catch-Up Summary").assertIsDisplayed()
-
-        // Typing draft switches Smart Replies button to Polish Draft button
+        composeRule.onNodeWithTag("chat_ai_summarize_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("chat_smart_reply_button").assertDoesNotExist()
         composeRule.onNodeWithTag("chat_message_input").performTextInput("yes im coming")
-        composeRule.onNodeWithTag("chat_rewrite_button").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithTag("chat_rewrite_button").assertDoesNotExist()
     }
 
     @Test
-    fun libraryScreen_studyBuddyLauncherAndInteractiveQuizWork() {
+    fun libraryScreen_journalAndTopicsWithoutAiUiWork() {
         composeRule.setContent {
             MyApplicationTheme {
                 LibraryTabContent(
@@ -582,65 +576,18 @@ class UiButtonsAndFlowsTest {
                     studyStatuses = emptyList(),
                     mySubjects = listOf(StudySubject(id = "sub_1", name = "Math", category = "study")),
                     myTodayLogs = emptyList(),
-                    repository = repository
+                    repository = repository,
+                    preferences = preferences
                 )
             }
         }
 
+        composeRule.onNodeWithTag("library_ai_tutor_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("library_ai_quiz_button").assertDoesNotExist()
         composeRule.onNodeWithTag("library_list")
-            .performScrollToNode(hasTestTag("library_ai_tutor_button"))
-        composeRule.onNodeWithTag("library_ai_tutor_button")
-            .assertIsDisplayed()
-            .assertIsEnabled()
-            .performClick()
-
-        composeRule.onNodeWithTag("ai_study_buddy_sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_buddy_prompt_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_buddy_pick_image_button").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("ai_buddy_tab_quiz").performClick()
-        composeRule.onNodeWithTag("ai_quiz_topic_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_quiz_generate_button").assertIsDisplayed().assertIsEnabled()
-    }
-
-    @Test
-    fun studyBuddySheet_interactiveQuizSelectionShowsExplanationAndScore() {
-        val quiz = StudyQuizUiState.Success(
-            topic = "Algebra",
-            questions = listOf(
-                StudyQuizQuestion(
-                    question = "What is 3x = 12?",
-                    options = listOf("2", "3", "4", "6"),
-                    correctIndex = 2,
-                    explanation = "Divide both sides by 3 to get x = 4."
-                )
-            )
-        )
-
-        composeRule.setContent {
-            MyApplicationTheme {
-                StudyBuddyBottomSheet(
-                    initialTab = 1,
-                    subjectName = "Math",
-                    category = "study",
-                    turns = emptyList(),
-                    tutorState = AiTextUiState.Idle,
-                    quizState = quiz,
-                    onAskBuddy = { _, _ -> },
-                    onClearTutorChat = {},
-                    onGenerateQuiz = {},
-                    onDismiss = {}
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("1. What is 3x = 12?").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_quiz_list").performScrollToNode(hasTestTag("quiz_option_0_2"))
-        composeRule.onNodeWithTag("quiz_option_0_2").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("ai_quiz_list").performScrollToNode(hasTestTag("ai_quiz_score_banner"))
-        composeRule.onNodeWithText("Score: 1 / 1 (Algebra)").assertIsDisplayed()
-        composeRule.onNodeWithTag("ai_quiz_list").performScrollToNode(hasText("Divide both sides by 3 to get x = 4."))
-        composeRule.onNodeWithText("Divide both sides by 3 to get x = 4.").assertIsDisplayed()
+            .performScrollToNode(hasTestTag("library_manage_sheet_button"))
+        composeRule.onNodeWithTag("library_manage_sheet_button").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithTag("library_manage_subjects_button").assertIsDisplayed().assertIsEnabled()
     }
 
     @Test
@@ -851,66 +798,86 @@ class UiButtonsAndFlowsTest {
     }
 
     @Test
-    fun aiErrorStates_surfaceDiagnosticDetailsAndRetryActions() {
-        val debugDeviceErr = PulseAiViewModel.formatReadableAiError(
-            e = RuntimeException("HTTP 403 Firebase App Check token is invalid."),
-            defaultMsg = "Failed",
-            isDebugBuild = true,
-            hasInjectedDebugToken = false,
-            providerMode = AppCheckProviderMode.DEBUG_LOCAL_SECRET,
-            lastTokenError = null
-        )
-        assertTrue(debugDeviceErr.contains("Debug APK"))
-        assertTrue(debugDeviceErr.contains("403"))
+    fun spotifyService_parsesLinksOEmbedAndPlaylists() {
+        val parsed = SpotifyService.parseSpotifyLink("https://open.spotify.com/playlist/37i9dQZF1DX8Uebhn9wzrS?si=abc")
+        assertTrue(parsed != null)
+        assertEquals("playlist", parsed!!.first)
+        assertEquals("37i9dQZF1DX8Uebhn9wzrS", parsed.second)
+        assertEquals("spotify:playlist:37i9dQZF1DX8Uebhn9wzrS", parsed.third.second)
 
-        val releaseRecaptchaErr = PulseAiViewModel.formatReadableAiError(
-            e = RuntimeException("reCAPTCHA Enterprise attestation failed: NETWORK_ERROR"),
-            defaultMsg = "Failed",
-            isDebugBuild = false,
-            hasInjectedDebugToken = false,
-            providerMode = AppCheckProviderMode.RECAPTCHA_ENTERPRISE,
-            lastTokenError = "NETWORK_ERROR"
+        val oembedJson = """
+            {
+              "title": "Lofi Beats",
+              "author_name": "Spotify",
+              "thumbnail_url": "https://i.scdn.co/image/ab67706f00000003lofi"
+            }
+        """.trimIndent()
+        val item = SpotifyService.parseOEmbedJson(
+            jsonText = oembedJson,
+            id = "37i9dQZF1DX8Uebhn9wzrS",
+            type = "playlist",
+            webUrl = parsed.third.first,
+            uri = parsed.third.second
         )
-        assertTrue(releaseRecaptchaErr.contains("App Check verification failed"))
-        assertTrue(releaseRecaptchaErr.contains("NETWORK_ERROR"))
+        assertTrue(item != null)
+        assertEquals("Lofi Beats", item!!.title)
+        assertEquals("https://i.scdn.co/image/ab67706f00000003lofi", item.artworkUrl)
 
-        var smartReplyRetried = false
-        var quizRetried = false
+        val playlistsJson = """
+            {
+              "items": [
+                {
+                  "id": "pl_1",
+                  "name": "Deep Focus Mix",
+                  "uri": "spotify:playlist:pl_1",
+                  "external_urls": { "spotify": "https://open.spotify.com/playlist/pl_1" },
+                  "images": [{ "url": "https://i.scdn.co/image/deep" }],
+                  "tracks": { "total": 42 },
+                  "owner": { "display_name": "Naman" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val playlists = SpotifyService.parsePlaylistsJson(playlistsJson)
+        assertEquals(1, playlists.size)
+        assertEquals("Deep Focus Mix", playlists[0].title)
+        assertEquals(42, playlists[0].trackCount)
+    }
+
+    @Test
+    fun focusStudio_spotifyCardDialogsAndCircadianCycleWork() {
+        preferences.setCircadianMode(CircadianMode.AUTO)
 
         composeRule.setContent {
-            MyApplicationTheme {
-                androidx.compose.foundation.layout.Column {
-                    SmartReplyAiBar(
-                        hasDraftText = false,
-                        smartReplyState = SmartReplyUiState.Error(releaseRecaptchaErr),
-                        polishDraftState = AiTextUiState.Idle,
-                        onRequestSmartReplies = { smartReplyRetried = true },
-                        onSelectReply = {},
-                        onDismissSmartReplies = {},
-                        onRequestPolishDraft = {},
-                        onDismissPolishError = {}
-                    )
-                    StudyBuddyBottomSheet(
-                        initialTab = 1,
-                        subjectName = "Physics",
-                        category = "study",
-                        turns = emptyList(),
-                        tutorState = AiTextUiState.Idle,
-                        quizState = StudyQuizUiState.Error(debugDeviceErr),
-                        onAskBuddy = { _, _ -> },
-                        onClearTutorChat = {},
-                        onGenerateQuiz = { quizRetried = true },
-                        onDismiss = {}
-                    )
-                }
+            MyApplicationTheme(circadianEnabled = true, circadianMode = preferences.settings.value.circadianMode) {
+                LibraryTabContent(
+                    currentUserId = "uid_me",
+                    friendUids = emptyList(),
+                    studyStatuses = emptyList(),
+                    mySubjects = listOf(StudySubject(id = "sub_1", name = "Math", category = "study")),
+                    myTodayLogs = emptyList(),
+                    repository = repository,
+                    preferences = preferences
+                )
             }
         }
 
-        composeRule.onNodeWithTag("smart_reply_retry_button").performClick()
-        assertTrue(smartReplyRetried)
+        // Tapping circadian badge cycles AUTO -> DAWN
+        composeRule.onNodeWithTag("library_circadian_badge").performClick()
+        assertEquals(CircadianMode.DAWN, preferences.settings.value.circadianMode)
 
-        composeRule.onNodeWithTag("ai_quiz_retry_button").performClick()
-        assertTrue(quizRetried)
+        // Spotify Focus card opens Paste Link dialog and Connect sheet
+        composeRule.onNodeWithTag("library_list")
+            .performScrollToNode(hasTestTag("spotify_focus_card"))
+        composeRule.onNodeWithTag("spotify_focus_card").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("spotify_add_link_button").performClick()
+        composeRule.onNodeWithTag("spotify_link_input").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").performClick()
+
+        composeRule.onNodeWithTag("spotify_connect_button").performClick()
+        composeRule.onNodeWithTag("spotify_oauth_status_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("spotify_authorize_button").assertIsDisplayed()
     }
 
     @Test

@@ -74,6 +74,7 @@ import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ConversationListScreen
 import com.example.ui.profile.CompleteProfileScreen
 import com.example.ui.profile.ProfileSetupDialog
+import com.example.data.music.SpotifyService
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.MusicClipPlayer
@@ -121,6 +122,7 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(
                 darkTheme = darkTheme,
                 circadianEnabled = settingsState.circadianLightingEnabled,
+                circadianMode = settingsState.circadianMode,
                 hapticsEnabled = settingsState.ambientHapticsEnabled
             ) {
                 PulseChatApp(
@@ -155,6 +157,22 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val dataUri = intent.data
+        if (dataUri != null && dataUri.scheme == "pulsechat" && dataUri.host == "spotify-callback") {
+            AppRuntimeState.processScope.launch {
+                val res = SpotifyService.handleAuthCallback(dataUri, AppPreferences(this@MainActivity))
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    val msg = if (res.isSuccess) {
+                        "Connected to Spotify (${res.getOrNull()})"
+                    } else {
+                        res.exceptionOrNull()?.message ?: "Spotify sign-in failed."
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+            deepLinkOpenTab.value = "library"
+            return
+        }
         deepLinkConversationId.value = intent.getStringExtra(NotificationHelper.EXTRA_CONVERSATION_ID)
         deepLinkOpenTab.value = intent.getStringExtra(NotificationHelper.EXTRA_OPEN_TAB)
         deepLinkCallId.value = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID)

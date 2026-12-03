@@ -313,6 +313,31 @@ fun SettingsScreen(
                         },
                         testTag = "toggle_circadian_lighting"
                     )
+                    if (settingsState.circadianLightingEnabled) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.example.ui.theme.CircadianMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = settingsState.circadianMode == mode,
+                                    onClick = {
+                                        performHaptic(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                        preferences.setCircadianMode(mode)
+                                    },
+                                    label = {
+                                        Text(
+                                            text = mode.label.substringBefore(" "),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("circadian_mode_chip_${mode.key}")
+                                )
+                            }
+                        }
+                    }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
                     SettingToggleRow(
                         icon = Icons.Default.TouchApp,

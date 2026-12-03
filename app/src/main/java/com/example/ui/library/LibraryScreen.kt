@@ -1,6 +1,9 @@
 package com.example.ui.library
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
@@ -32,22 +35,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -56,6 +62,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -92,6 +99,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -102,17 +110,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ai.PulseAiViewModel
+import coil.compose.AsyncImage
 import com.example.data.model.StudyCategory
 import com.example.data.model.StudyLog
 import com.example.data.model.StudyStatus
 import com.example.data.model.StudySubject
 import com.example.data.model.UserProfile
+import com.example.data.music.SpotifyItem
+import com.example.data.music.SpotifyNowPlaying
+import com.example.data.music.SpotifyService
 import com.example.data.prefs.AppPreferences
 import com.example.data.repository.ChatRepository
 import com.example.service.StudyTimerController
-import com.example.ui.ai.StudyBuddyBottomSheet
 import com.example.ui.chat.UserAvatar
 import com.example.ui.components.BreathingFocusAura
 import com.example.ui.components.BreathingPulseDot
@@ -169,13 +178,30 @@ fun LibraryTabContent(
     var quickLogSubject by remember { mutableStateOf<StudySubject?>(null) }
     var selectedFriendStatus by remember { mutableStateOf<StudyStatus?>(null) }
     var sheetSegmentIndex by remember { mutableIntStateOf(0) } // 0 = Today's Log, 1 = Subjects
-    var showStudyBuddySheet by remember { mutableStateOf(false) }
-    var studyBuddyInitialTab by remember { mutableIntStateOf(0) }
 
-    val aiViewModel: PulseAiViewModel = viewModel(key = "pulse_ai_study_$currentUserId")
-    val studyBuddyTurns by aiViewModel.studyBuddyTurns.collectAsStateWithLifecycle()
-    val studyBuddyState by aiViewModel.studyBuddyState.collectAsStateWithLifecycle()
-    val studyQuizState by aiViewModel.studyQuizState.collectAsStateWithLifecycle()
+    // Spotify state (live API data only — no mock data)
+    var spotifyNowPlaying by remember { mutableStateOf<SpotifyNowPlaying?>(null) }
+    var spotifyPlaylists by remember { mutableStateOf<List<SpotifyItem>>(emptyList()) }
+    var isSpotifyLoading by remember { mutableStateOf(false) }
+    var spotifyStatusError by remember { mutableStateOf<String?>(null) }
+    var showSpotifyPasteDialog by remember { mutableStateOf(false) }
+    var showSpotifyConnectSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settingsState.spotifyAccessToken) {
+        if (settingsState.isSpotifyConnected) {
+            isSpotifyLoading = true
+            spotifyStatusError = null
+            spotifyNowPlaying = SpotifyService.fetchCurrentlyPlaying(appPrefs)
+            SpotifyService.fetchUserPlaylists(appPrefs)
+                .onSuccess { spotifyPlaylists = it }
+                .onFailure { spotifyStatusError = it.message }
+            isSpotifyLoading = false
+        } else {
+            spotifyNowPlaying = null
+            spotifyPlaylists = emptyList()
+            spotifyStatusError = null
+        }
+    }
 
     LaunchedEffect(mySubjects) {
         if (selectedSubjectName.isBlank() && mySubjects.isNotEmpty()) {
@@ -293,20 +319,44 @@ fun LibraryTabContent(
                         )
                     }
                     if (ambientUi.circadianMood != null) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = ambientUi.circadianMood.phase.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ambientUi.circadianMood.primaryGlow,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.testTag("library_circadian_badge")
-                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val mood = ambientUi.circadianMood
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = mood.primaryGlow.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, mood.primaryGlow.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    performHaptic(HapticFeedbackType.TextHandleMove)
+                                    appPrefs.setCircadianMode(settingsState.circadianMode.next())
+                                }
+                                .testTag("library_circadian_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                BreathingPulseDot(
+                                    color = mood.primaryGlow,
+                                    isPulsing = true,
+                                    dotSize = 7.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${mood.phase.label} · Tap to shift",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mood.primaryGlow,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
@@ -348,15 +398,15 @@ fun LibraryTabContent(
             val heroBrush = Brush.verticalGradient(
                 colors = if (isRunning) {
                     listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        heroPrimary.copy(alpha = 0.10f),
-                        heroSecondary.copy(alpha = 0.06f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                        heroPrimary.copy(alpha = 0.18f),
+                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f)
                     )
                 } else {
                     listOf(
-                        heroPrimary.copy(alpha = if (ambientUi.circadianMood != null) 0.10f else 0f),
-                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                        heroPrimary.copy(alpha = if (ambientUi.circadianMood != null) 0.20f else 0f),
+                        heroSecondary.copy(alpha = if (ambientUi.circadianMood != null) 0.11f else 0f),
+                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.76f)
                     )
                 }
             )
@@ -366,10 +416,10 @@ fun LibraryTabContent(
                 color = Color.Transparent,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (isRunning) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)
+                    color = when {
+                        isRunning -> heroPrimary.copy(alpha = 0.72f)
+                        ambientUi.circadianMood != null -> heroPrimary.copy(alpha = 0.42f)
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)
                     }
                 ),
                 modifier = Modifier
@@ -655,11 +705,55 @@ fun LibraryTabContent(
             )
         }
 
-        // 3. Calm Compact AI Study Tools & Logs Bar
+        // 2c. Spotify Focus Integration (OAuth PKCE playlists/playback + zero-config link pinning)
+        item {
+            SpotifyFocusCard(
+                isConnected = settingsState.isSpotifyConnected,
+                displayName = settingsState.spotifyDisplayName,
+                nowPlaying = spotifyNowPlaying,
+                playlists = spotifyPlaylists,
+                pinnedItems = settingsState.pinnedSpotifyItems,
+                isLoading = isSpotifyLoading,
+                statusError = spotifyStatusError,
+                onOpenPasteLink = { showSpotifyPasteDialog = true },
+                onOpenConnectSheet = { showSpotifyConnectSheet = true },
+                onRefresh = {
+                    scope.launch {
+                        isSpotifyLoading = true
+                        spotifyStatusError = null
+                        spotifyNowPlaying = SpotifyService.fetchCurrentlyPlaying(appPrefs)
+                        SpotifyService.fetchUserPlaylists(appPrefs)
+                            .onSuccess { spotifyPlaylists = it }
+                            .onFailure { spotifyStatusError = it.message }
+                        isSpotifyLoading = false
+                    }
+                },
+                onPlaybackCommand = { action ->
+                    scope.launch {
+                        SpotifyService.sendPlaybackCommand(appPrefs, action)
+                            .onSuccess {
+                                delay(350L)
+                                spotifyNowPlaying = SpotifyService.fetchCurrentlyPlaying(appPrefs)
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Spotify command unavailable.", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                },
+                onOpenItem = { item ->
+                    SpotifyService.openInSpotify(context, item.uri, item.webUrl)
+                },
+                onRemovePinnedItem = { uri ->
+                    appPrefs.removePinnedSpotifyItem(uri)
+                }
+            )
+        }
+
+        // 3. Calm Studio Journal & Focus Topics Bar
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -669,28 +763,24 @@ fun LibraryTabContent(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.AutoAwesome,
+                            imageVector = Icons.Default.EditNote,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Study Buddy",
+                            text = "Studio Journal & Topics",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(
-                            onClick = {
-                                sheetSegmentIndex = 0
-                                showLogsAndSubjectsSheet = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.testTag("library_manage_sheet_button")
-                        ) {
-                            Text("Logs (${myTodayLogs.size})")
-                        }
+                        Text(
+                            text = formatDurationCompact(myTotalTodaySec),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
 
                     Row(
@@ -699,33 +789,33 @@ fun LibraryTabContent(
                     ) {
                         FilledTonalButton(
                             onClick = {
-                                studyBuddyInitialTab = 0
-                                showStudyBuddySheet = true
+                                sheetSegmentIndex = 0
+                                showLogsAndSubjectsSheet = true
                             },
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
-                                .testTag("library_ai_tutor_button")
+                                .height(48.dp)
+                                .testTag("library_manage_sheet_button")
                         ) {
-                            Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Ask AI")
+                            Text("Logs (${myTodayLogs.size})")
                         }
                         OutlinedButton(
                             onClick = {
-                                studyBuddyInitialTab = 1
-                                showStudyBuddySheet = true
+                                sheetSegmentIndex = 1
+                                showLogsAndSubjectsSheet = true
                             },
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
-                                .testTag("library_ai_quiz_button")
+                                .height(48.dp)
+                                .testTag("library_manage_subjects_button")
                         ) {
-                            Icon(Icons.Default.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Quick Quiz")
+                            Text("Topics (${mySubjects.size})")
                         }
                     }
                 }
@@ -1016,32 +1106,39 @@ fun LibraryTabContent(
         )
     }
 
-    if (showStudyBuddySheet) {
-        val activeSubject = if (timerState.isActive) timerState.subjectName else selectedSubjectName
-        val activeCategory = if (timerState.isActive) timerState.category else selectedCategory
-        StudyBuddyBottomSheet(
-            initialTab = studyBuddyInitialTab,
-            subjectName = activeSubject,
-            category = activeCategory,
-            turns = studyBuddyTurns,
-            tutorState = studyBuddyState,
-            quizState = studyQuizState,
-            onAskBuddy = { question, bmp ->
-                aiViewModel.askStudyBuddy(
-                    question = question,
-                    subjectName = activeSubject,
-                    category = activeCategory,
-                    noteBitmap = bmp
-                )
+    if (showSpotifyPasteDialog) {
+        SpotifyPasteLinkDialog(
+            onDismiss = { showSpotifyPasteDialog = false },
+            onAddItem = { item ->
+                appPrefs.addPinnedSpotifyItem(item)
+                showSpotifyPasteDialog = false
+                Toast.makeText(context, "Added ${item.title} to Focus Studio", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    if (showSpotifyConnectSheet) {
+        SpotifyConnectSheet(
+            isConnected = settingsState.isSpotifyConnected,
+            displayName = settingsState.spotifyDisplayName,
+            initialClientId = settingsState.spotifyClientId,
+            onAuthorize = { clientIdInput ->
+                val cleanId = clientIdInput.trim()
+                appPrefs.setSpotifyClientId(cleanId)
+                SpotifyService.startOAuthFlow(context, appPrefs, cleanId)
+                    .onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Could not open Spotify login.", Toast.LENGTH_LONG).show()
+                    }
+                    .onSuccess {
+                        showSpotifyConnectSheet = false
+                    }
             },
-            onClearTutorChat = { aiViewModel.clearStudyBuddyChat() },
-            onGenerateQuiz = { focusTopic ->
-                aiViewModel.generateStudyQuiz(
-                    subjectName = activeSubject,
-                    focusTopic = focusTopic
-                )
+            onDisconnect = {
+                appPrefs.clearSpotifySession()
+                showSpotifyConnectSheet = false
+                Toast.makeText(context, "Disconnected Spotify account", Toast.LENGTH_SHORT).show()
             },
-            onDismiss = { showStudyBuddySheet = false }
+            onDismiss = { showSpotifyConnectSheet = false }
         )
     }
 }
@@ -1569,7 +1666,7 @@ private fun FocusSoundscapeCard(
 ) {
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f),
         border = BorderStroke(
             width = 1.dp,
             color = if (isPlaying) {
@@ -1708,6 +1805,966 @@ private fun FocusSoundscapeCard(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotifyFocusCard(
+    isConnected: Boolean,
+    displayName: String,
+    nowPlaying: SpotifyNowPlaying?,
+    playlists: List<SpotifyItem>,
+    pinnedItems: List<SpotifyItem>,
+    isLoading: Boolean,
+    statusError: String?,
+    onOpenPasteLink: () -> Unit,
+    onOpenConnectSheet: () -> Unit,
+    onRefresh: () -> Unit,
+    onPlaybackCommand: (String) -> Unit,
+    onOpenItem: (SpotifyItem) -> Unit,
+    onRemovePinnedItem: (String) -> Unit
+) {
+    val spotifyGreen = Color(0xFF1DB954)
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isConnected || pinnedItems.isNotEmpty()) {
+                spotifyGreen.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("spotify_focus_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(spotifyGreen.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MusicNote,
+                            contentDescription = "Spotify",
+                            tint = spotifyGreen,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Spotify Focus",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isConnected) {
+                                displayName.ifBlank { "Spotify Connected" }
+                            } else {
+                                "Pin real links or connect account"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isConnected) spotifyGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (isConnected) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("spotify_refresh_button")
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = spotifyGreen)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Spotify")
+                        }
+                    }
+                }
+            }
+
+            if (nowPlaying != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = spotifyGreen.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, spotifyGreen.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (nowPlaying.albumArtUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = nowPlaying.albumArtUrl,
+                                contentDescription = nowPlaying.trackName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = nowPlaying.trackName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = nowPlaying.artistName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { onPlaybackCommand(if (nowPlaying.isPlaying) "pause" else "play") },
+                            modifier = Modifier.testTag("spotify_playback_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (nowPlaying.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (nowPlaying.isPlaying) "Pause Spotify" else "Play Spotify",
+                                tint = spotifyGreen
+                            )
+                        }
+                        IconButton(
+                            onClick = { onPlaybackCommand("next") },
+                            modifier = Modifier.testTag("spotify_playback_next")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "Next Track",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!statusError.isNullOrBlank()) {
+                Text(
+                    text = statusError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            val allItems = remember(playlists, pinnedItems) {
+                (pinnedItems + playlists).distinctBy { it.uri }
+            }
+
+            if (allItems.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(allItems, key = { it.uri }) { item ->
+                        val isPinned = pinnedItems.any { it.uri == item.uri }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .width(208.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onOpenItem(item) }
+                                .testTag("spotify_item_${item.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (item.artworkUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = item.artworkUrl,
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(spotifyGreen.copy(alpha = 0.2f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = spotifyGreen)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isPinned) {
+                                    IconButton(
+                                        onClick = { onRemovePinnedItem(item.uri) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove pinned Spotify link",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = "Open in Spotify",
+                                        tint = spotifyGreen,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Paste a Spotify playlist/track link or connect your account to launch focus music directly from Studio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onOpenPasteLink,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("spotify_add_link_button")
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Link")
+                }
+                OutlinedButton(
+                    onClick = onOpenConnectSheet,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("spotify_connect_button")
+                ) {
+                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = spotifyGreen, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isConnected) "Account" else "Connect")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotifyPasteLinkDialog(
+    onDismiss: () -> Unit,
+    onAddItem: (SpotifyItem) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var linkInput by remember { mutableStateOf("") }
+    var isFetching by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Spotify Link", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Paste any open.spotify.com playlist, album, or track URL to fetch its title and cover art.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = linkInput,
+                    onValueChange = {
+                        linkInput = it
+                        errorMsg = null
+                    },
+                    placeholder = { Text("https://open.spotify.com/playlist/...") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("spotify_link_input")
+                )
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg ?: "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = linkInput.isNotBlank() && !isFetching,
+                onClick = {
+                    isFetching = true
+                    errorMsg = null
+                    scope.launch {
+                        SpotifyService.fetchSpotifyOEmbed(linkInput)
+                            .onSuccess { item ->
+                                isFetching = false
+                                onAddItem(item)
+                            }
+                            .onFailure { err ->
+                                isFetching = false
+                                errorMsg = err.message ?: "Could not fetch Spotify link."
+                            }
+                    }
+                },
+                modifier = Modifier.testTag("spotify_link_confirm_button")
+            ) {
+                if (isFetching) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                } else {
+                    Text("Pin to Studio")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SpotifyConnectSheet(
+    isConnected: Boolean,
+    displayName: String,
+    initialClientId: String,
+    onAuthorize: (String) -> Unit,
+    onDisconnect: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val hasClientId = initialClientId.isNotBlank()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = if (isConnected) "Spotify Account ($displayName)" else "Connect Spotify",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                text = "Uses Spotify OAuth 2.0 PKCE to load your playlists and control active Spotify playback during focus sessions.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("spotify_oauth_status_card")
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (hasClientId) "Spotify App Configured" else "Spotify OAuth Setup Needed",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (hasClientId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (hasClientId) {
+                            "Ready to sign in via Spotify OAuth PKCE."
+                        } else {
+                            "Set SPOTIFY_CLIENT_ID in the AI Studio Secrets panel for full account login, or pin any Spotify link directly with Add Link."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Redirect URI for Spotify Dashboard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(SpotifyService.REDIRECT_URI, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(
+                        onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("Spotify Redirect URI", SpotifyService.REDIRECT_URI))
+                            Toast.makeText(context, "Copied redirect URI", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Redirect URI")
+                    }
+                }
+            }
+
+            Button(
+                onClick = { onAuthorize(initialClientId) },
+                enabled = hasClientId,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("spotify_authorize_button")
+            ) {
+                Text(if (isConnected) "Reconnect Spotify" else "Authorize with Spotify", fontWeight = FontWeight.SemiBold)
+            }
+
+            if (isConnected) {
+                OutlinedButton(
+                    onClick = onDisconnect,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("spotify_disconnect_button")
+                ) {
+                    Text("Disconnect Spotify", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotifyFocusCard(
+    isConnected: Boolean,
+    displayName: String,
+    nowPlaying: SpotifyNowPlaying?,
+    playlists: List<SpotifyItem>,
+    pinnedItems: List<SpotifyItem>,
+    isLoading: Boolean,
+    statusError: String?,
+    onOpenPasteLink: () -> Unit,
+    onOpenConnectSheet: () -> Unit,
+    onRefresh: () -> Unit,
+    onPlaybackCommand: (String) -> Unit,
+    onOpenItem: (SpotifyItem) -> Unit,
+    onRemovePinnedItem: (String) -> Unit
+) {
+    val spotifyGreen = Color(0xFF1DB954)
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isConnected || pinnedItems.isNotEmpty()) {
+                spotifyGreen.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("spotify_focus_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(spotifyGreen.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MusicNote,
+                            contentDescription = "Spotify",
+                            tint = spotifyGreen,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Spotify Focus",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isConnected) {
+                                displayName.ifBlank { "Spotify Connected" }
+                            } else {
+                                "Pin real links or connect account"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isConnected) spotifyGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (isConnected) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("spotify_refresh_button")
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = spotifyGreen)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Spotify")
+                        }
+                    }
+                }
+            }
+
+            if (nowPlaying != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = spotifyGreen.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, spotifyGreen.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (nowPlaying.albumArtUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = nowPlaying.albumArtUrl,
+                                contentDescription = nowPlaying.trackName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = nowPlaying.trackName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = nowPlaying.artistName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { onPlaybackCommand(if (nowPlaying.isPlaying) "pause" else "play") },
+                            modifier = Modifier.testTag("spotify_playback_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (nowPlaying.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (nowPlaying.isPlaying) "Pause Spotify" else "Play Spotify",
+                                tint = spotifyGreen
+                            )
+                        }
+                        IconButton(
+                            onClick = { onPlaybackCommand("next") },
+                            modifier = Modifier.testTag("spotify_playback_next")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "Next Track",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!statusError.isNullOrBlank()) {
+                Text(
+                    text = statusError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            val allItems = remember(playlists, pinnedItems) {
+                (pinnedItems + playlists).distinctBy { it.uri }
+            }
+
+            if (allItems.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(allItems, key = { it.uri }) { item ->
+                        val isPinned = pinnedItems.any { it.uri == item.uri }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .width(208.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onOpenItem(item) }
+                                .testTag("spotify_item_${item.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (item.artworkUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = item.artworkUrl,
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(spotifyGreen.copy(alpha = 0.2f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = spotifyGreen)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isPinned) {
+                                    IconButton(
+                                        onClick = { onRemovePinnedItem(item.uri) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove pinned Spotify link",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = "Open in Spotify",
+                                        tint = spotifyGreen,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Paste a Spotify playlist/track link or connect your account to launch focus music directly from Studio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onOpenPasteLink,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("spotify_add_link_button")
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Link")
+                }
+                OutlinedButton(
+                    onClick = onOpenConnectSheet,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("spotify_connect_button")
+                ) {
+                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = spotifyGreen, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isConnected) "Account" else "Connect")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotifyPasteLinkDialog(
+    onDismiss: () -> Unit,
+    onAddItem: (SpotifyItem) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var linkInput by remember { mutableStateOf("") }
+    var isFetching by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Spotify Link", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Paste any open.spotify.com playlist, album, or track URL to fetch its title and cover art.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = linkInput,
+                    onValueChange = {
+                        linkInput = it
+                        errorMsg = null
+                    },
+                    placeholder = { Text("https://open.spotify.com/playlist/...") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("spotify_link_input")
+                )
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg ?: "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = linkInput.isNotBlank() && !isFetching,
+                onClick = {
+                    isFetching = true
+                    errorMsg = null
+                    scope.launch {
+                        SpotifyService.fetchSpotifyOEmbed(linkInput)
+                            .onSuccess { item ->
+                                isFetching = false
+                                onAddItem(item)
+                            }
+                            .onFailure { err ->
+                                isFetching = false
+                                errorMsg = err.message ?: "Could not fetch Spotify link."
+                            }
+                    }
+                },
+                modifier = Modifier.testTag("spotify_link_confirm_button")
+            ) {
+                if (isFetching) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                } else {
+                    Text("Pin to Studio")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SpotifyConnectSheet(
+    isConnected: Boolean,
+    displayName: String,
+    initialClientId: String,
+    onAuthorize: (String) -> Unit,
+    onDisconnect: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val hasClientId = initialClientId.isNotBlank()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = if (isConnected) "Spotify Account ($displayName)" else "Connect Spotify",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                text = "Uses Spotify OAuth 2.0 PKCE to load your playlists and control active Spotify playback during focus sessions.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("spotify_oauth_status_card")
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (hasClientId) "Spotify App Configured" else "Spotify OAuth Setup Needed",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (hasClientId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (hasClientId) {
+                            "Ready to sign in via Spotify OAuth PKCE."
+                        } else {
+                            "Set SPOTIFY_CLIENT_ID in the AI Studio Secrets panel for full account login, or pin any Spotify link directly with Add Link."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Redirect URI for Spotify Dashboard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(SpotifyService.REDIRECT_URI, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(
+                        onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("Spotify Redirect URI", SpotifyService.REDIRECT_URI))
+                            Toast.makeText(context, "Copied redirect URI", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Redirect URI")
+                    }
+                }
+            }
+
+            Button(
+                onClick = { onAuthorize(initialClientId) },
+                enabled = hasClientId,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("spotify_authorize_button")
+            ) {
+                Text(if (isConnected) "Reconnect Spotify" else "Authorize with Spotify", fontWeight = FontWeight.SemiBold)
+            }
+
+            if (isConnected) {
+                OutlinedButton(
+                    onClick = onDisconnect,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("spotify_disconnect_button")
+                ) {
+                    Text("Disconnect Spotify", color = MaterialTheme.colorScheme.error)
                 }
             }
         }

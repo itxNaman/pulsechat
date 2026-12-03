@@ -52,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.prefs.ChatWallpaper
+import com.example.ui.theme.CircadianAmbientLayer
+import com.example.ui.theme.LocalAmbientUiSettings
 import java.io.File
 
 @Composable
@@ -229,11 +231,18 @@ fun ChatWallpaperBackdrop(
             }
 
             else -> {
+                val ambientUi = LocalAmbientUiSettings.current
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background)
-                )
+                ) {
+                    CircadianAmbientLayer(
+                        mood = ambientUi.circadianMood,
+                        intensity = 0.9f,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }

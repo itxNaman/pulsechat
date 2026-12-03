@@ -4,12 +4,17 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.example.BuildConfig
+import com.example.data.music.SpotifyItem
+import com.example.ui.theme.CircadianMode
 import com.example.util.FocusSoundscape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
@@ -48,8 +53,18 @@ data class UserSettingsState(
     val focusSoundscape: FocusSoundscape = FocusSoundscape.OFF,
     val focusSoundscapeVolume: Float = 0.45f,
     val circadianLightingEnabled: Boolean = true,
-    val ambientHapticsEnabled: Boolean = true
-)
+    val circadianMode: CircadianMode = CircadianMode.AUTO,
+    val ambientHapticsEnabled: Boolean = true,
+    val spotifyClientId: String = "",
+    val spotifyAccessToken: String = "",
+    val spotifyRefreshToken: String = "",
+    val spotifyTokenExpiresAtMs: Long = 0L,
+    val spotifyDisplayName: String = "",
+    val pinnedSpotifyItems: List<SpotifyItem> = emptyList()
+) {
+    val isSpotifyConnected: Boolean
+        get() = spotifyAccessToken.isNotBlank()
+}
 
 data class ActiveTimerState(
     val isActive: Boolean = false,
@@ -99,7 +114,16 @@ class AppPreferences(context: Context) {
             focusSoundscape = FocusSoundscape.fromKey(prefs.getString(KEY_FOCUS_SOUNDSCAPE, FocusSoundscape.OFF.key)),
             focusSoundscapeVolume = prefs.getFloat(KEY_FOCUS_SOUNDSCAPE_VOLUME, 0.45f).coerceIn(0.1f, 1.0f),
             circadianLightingEnabled = prefs.getBoolean(KEY_CIRCADIAN_LIGHTING, true),
-            ambientHapticsEnabled = prefs.getBoolean(KEY_AMBIENT_HAPTICS, true)
+            circadianMode = CircadianMode.fromKey(prefs.getString(KEY_CIRCADIAN_MODE, CircadianMode.AUTO.key)),
+            ambientHapticsEnabled = prefs.getBoolean(KEY_AMBIENT_HAPTICS, true),
+            spotifyClientId = (prefs.getString(KEY_SPOTIFY_CLIENT_ID, "") ?: "").ifBlank {
+                configuredSpotifyClientId()
+            },
+            spotifyAccessToken = prefs.getString(KEY_SPOTIFY_ACCESS_TOKEN, "") ?: "",
+            spotifyRefreshToken = prefs.getString(KEY_SPOTIFY_REFRESH_TOKEN, "") ?: "",
+            spotifyTokenExpiresAtMs = prefs.getLong(KEY_SPOTIFY_EXPIRES_MS, 0L),
+            spotifyDisplayName = prefs.getString(KEY_SPOTIFY_DISPLAY_NAME, "") ?: "",
+            pinnedSpotifyItems = decodeSpotifyPins(prefs.getString(KEY_SPOTIFY_PINS, "") ?: "")
         )
     }
 
@@ -154,9 +178,144 @@ class AppPreferences(context: Context) {
         _settings.value = _settings.value.copy(circadianLightingEnabled = enabled)
     }
 
+    fun setCircadianMode(mode: CircadianMode) {
+        prefs.edit()
+            .putBoolean(KEY_CIRCADIAN_LIGHTING, true)
+            .putString(KEY_CIRCADIAN_MODE, mode.key)
+            .apply()
+        _settings.value = _settings.value.copy(
+            circadianLightingEnabled = true,
+            circadianMode = mode
+        )
+    }
+
     fun setAmbientHapticsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AMBIENT_HAPTICS, enabled).apply()
         _settings.value = _settings.value.copy(ambientHapticsEnabled = enabled)
+    }
+
+    fun setSpotifyClientId(clientId: String) {
+        val clean = clientId.trim()
+        prefs.edit().putString(KEY_SPOTIFY_CLIENT_ID, clean).apply()
+        _settings.value = _settings.value.copy(
+            spotifyClientId = clean.ifBlank { configuredSpotifyClientId() }
+        )
+    }
+
+    fun savePendingSpotifyAuth(clientId: String, codeVerifier: String, state: String) {
+        prefs.edit()
+            .putString(KEY_SPOTIFY_CLIENT_ID, clientId.trim())
+            .putString(KEY_SPOTIFY_PKCE_VERIFIER, codeVerifier)
+            .putString(KEY_SPOTIFY_PKCE_STATE, state)
+            .apply()
+        _settings.value = _settings.value.copy(spotifyClientId = clientId.trim())
+    }
+
+    fun consumePendingSpotifyAuth(): Triple<String, String, String> {
+        val clientId = (prefs.getString(KEY_SPOTIFY_CLIENT_ID, "") ?: "").ifBlank {
+            configuredSpotifyClientId()
+        }
+        val verifier = prefs.getString(KEY_SPOTIFY_PKCE_VERIFIER, "") ?: ""
+        val state = prefs.getString(KEY_SPOTIFY_PKCE_STATE, "") ?: ""
+        prefs.edit()
+            .remove(KEY_SPOTIFY_PKCE_VERIFIER)
+            .remove(KEY_SPOTIFY_PKCE_STATE)
+            .apply()
+        return Triple(clientId, verifier, state)
+    }
+
+    fun saveSpotifySession(
+        accessToken: String,
+        refreshToken: String,
+        expiresAtMs: Long,
+        displayName: String
+    ) {
+        prefs.edit()
+            .putString(KEY_SPOTIFY_ACCESS_TOKEN, accessToken)
+            .putString(KEY_SPOTIFY_REFRESH_TOKEN, refreshToken)
+            .putLong(KEY_SPOTIFY_EXPIRES_MS, expiresAtMs)
+            .putString(KEY_SPOTIFY_DISPLAY_NAME, displayName)
+            .apply()
+        _settings.value = _settings.value.copy(
+            spotifyAccessToken = accessToken,
+            spotifyRefreshToken = refreshToken,
+            spotifyTokenExpiresAtMs = expiresAtMs,
+            spotifyDisplayName = displayName
+        )
+    }
+
+    fun clearSpotifySession() {
+        prefs.edit()
+            .remove(KEY_SPOTIFY_ACCESS_TOKEN)
+            .remove(KEY_SPOTIFY_REFRESH_TOKEN)
+            .remove(KEY_SPOTIFY_EXPIRES_MS)
+            .remove(KEY_SPOTIFY_DISPLAY_NAME)
+            .apply()
+        _settings.value = _settings.value.copy(
+            spotifyAccessToken = "",
+            spotifyRefreshToken = "",
+            spotifyTokenExpiresAtMs = 0L,
+            spotifyDisplayName = ""
+        )
+    }
+
+    fun addPinnedSpotifyItem(item: SpotifyItem) {
+        val updated = (listOf(item) + _settings.value.pinnedSpotifyItems.filterNot { it.uri == item.uri })
+            .take(8)
+        saveSpotifyPins(updated)
+    }
+
+    fun removePinnedSpotifyItem(uri: String) {
+        val updated = _settings.value.pinnedSpotifyItems.filterNot { it.uri == uri }
+        saveSpotifyPins(updated)
+    }
+
+    private fun saveSpotifyPins(items: List<SpotifyItem>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("uri", item.uri)
+                    put("webUrl", item.webUrl)
+                    put("title", item.title)
+                    put("subtitle", item.subtitle)
+                    put("artworkUrl", item.artworkUrl)
+                    put("trackCount", item.trackCount)
+                    put("itemType", item.itemType)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_SPOTIFY_PINS, arr.toString()).apply()
+        _settings.value = _settings.value.copy(pinnedSpotifyItems = items)
+    }
+
+    private fun decodeSpotifyPins(raw: String): List<SpotifyItem> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "")
+                    val uri = obj.optString("uri", "")
+                    val title = obj.optString("title", "")
+                    if (uri.isBlank() || title.isBlank()) continue
+                    add(
+                        SpotifyItem(
+                            id = id,
+                            uri = uri,
+                            webUrl = obj.optString("webUrl", ""),
+                            title = title,
+                            subtitle = obj.optString("subtitle", ""),
+                            artworkUrl = obj.optString("artworkUrl", ""),
+                            trackCount = obj.optInt("trackCount", 0),
+                            itemType = obj.optString("itemType", "playlist")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun setCustomWallpaperImage(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
@@ -240,6 +399,11 @@ class AppPreferences(context: Context) {
         saveTimerState(ActiveTimerState())
     }
 
+    private fun configuredSpotifyClientId(): String {
+        val raw = BuildConfig.SPOTIFY_CLIENT_ID.trim()
+        return if (raw == "SPOTIFY_CLIENT_ID_PLACEHOLDER") "" else raw
+    }
+
     private companion object {
         const val PREFS_NAME = "pulsechat_prefs"
         const val KEY_THEME = "theme_mode"
@@ -253,7 +417,16 @@ class AppPreferences(context: Context) {
         const val KEY_FOCUS_SOUNDSCAPE = "focus_soundscape"
         const val KEY_FOCUS_SOUNDSCAPE_VOLUME = "focus_soundscape_volume"
         const val KEY_CIRCADIAN_LIGHTING = "circadian_lighting_enabled"
+        const val KEY_CIRCADIAN_MODE = "circadian_mode"
         const val KEY_AMBIENT_HAPTICS = "ambient_haptics_enabled"
+        const val KEY_SPOTIFY_CLIENT_ID = "spotify_client_id"
+        const val KEY_SPOTIFY_ACCESS_TOKEN = "spotify_access_token"
+        const val KEY_SPOTIFY_REFRESH_TOKEN = "spotify_refresh_token"
+        const val KEY_SPOTIFY_EXPIRES_MS = "spotify_expires_ms"
+        const val KEY_SPOTIFY_DISPLAY_NAME = "spotify_display_name"
+        const val KEY_SPOTIFY_PKCE_VERIFIER = "spotify_pkce_verifier"
+        const val KEY_SPOTIFY_PKCE_STATE = "spotify_pkce_state"
+        const val KEY_SPOTIFY_PINS = "spotify_pinned_items"
 
         const val KEY_TIMER_ACTIVE = "timer_active"
         const val KEY_TIMER_RUNNING = "timer_running"

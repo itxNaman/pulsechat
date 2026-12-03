@@ -99,9 +99,9 @@ import com.example.ui.notes.EditStatusNoteSheet
 import com.example.ui.notes.FriendNotePlayerSheet
 import com.example.ui.notes.StatusNotesTray
 import com.example.ui.settings.sharePulseChatApp
+import com.example.ui.theme.CircadianAmbientLayer
 import com.example.ui.theme.LocalAmbientUiSettings
 import com.example.ui.theme.StatusOnline
-import com.example.ui.theme.ambientCircadianBackdrop
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -174,6 +174,7 @@ fun ConversationListScreen(
                 title.lowercase().contains(q) || conv.lastMessage.lowercase().contains(q)
             }
         }
+        }
     }
 
     val lockedSet = remember(chatPrefs.lockedConversationIds) { chatPrefs.lockedConversationIds.toSet() }
@@ -189,8 +190,18 @@ fun ConversationListScreen(
         filteredConversations.filter { lockedSet.contains(it.id) }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        CircadianAmbientLayer(
+            mood = ambientUi.circadianMood,
+            intensity = 1.05f,
+            modifier = Modifier.matchParentSize()
+        )
+        Scaffold(
+            containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 title = {
@@ -280,7 +291,7 @@ fun ConversationListScreen(
         },
         bottomBar = {
             NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f),
                 tonalElevation = 2.dp
             ) {
                 val navItemColors = NavigationBarItemDefaults.colors(
@@ -343,11 +354,6 @@ fun ConversationListScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .ambientCircadianBackdrop(
-                    mood = ambientUi.circadianMood,
-                    intensity = 0.85f,
-                    centerYFraction = 0.08f
-                )
                 .padding(paddingValues)
         ) {
             if (activeHomeTab == 0) {
@@ -634,6 +640,7 @@ fun ConversationListScreen(
                     )
                 }
             }
+        }
         }
     }
 
