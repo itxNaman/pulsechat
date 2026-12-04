@@ -174,7 +174,6 @@ fun ConversationListScreen(
                 title.lowercase().contains(q) || conv.lastMessage.lowercase().contains(q)
             }
         }
-        }
     }
 
     val lockedSet = remember(chatPrefs.lockedConversationIds) { chatPrefs.lockedConversationIds.toSet() }
