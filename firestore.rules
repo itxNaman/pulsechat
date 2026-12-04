@@ -141,7 +141,16 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
              data.category in ['study', 'fitness', 'project'] &&
              (!('colorKey' in data) || (data.colorKey is string && data.colorKey.size() <= 30)) &&
-             (!('dailyGoalMinutes' in data) || (data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 0 && data.dailyGoalMinutes <= 1440));
+             (!('dailyGoalMinutes' in data) || (data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 0 && data.dailyGoalMinutes <= 1440)) &&
+             (!('archived' in data) || data.archived is bool);
+    }
+
+    function isValidStudyTopic(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.subjectId is string && data.subjectId.size() <= 128 &&
+             data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 60 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             (!('archived' in data) || data.archived is bool);
     }
 
     function isValidStudyLog(data) {
@@ -151,7 +160,57 @@ service cloud.firestore {
              data.durationSeconds is int && data.durationSeconds > 0 && data.durationSeconds <= 86400 &&
              data.dateKey is string && data.dateKey.size() == 10 &&
              data.sharedWith is list && data.sharedWith.size() <= 200 &&
+             (!('mode' in data) || data.mode in ['stopwatch', 'countdown', 'pomodoro']) &&
+             (!('topicName' in data) || (data.topicName is string && data.topicName.size() <= 100)) &&
+             (!('chapter' in data) || (data.chapter is string && data.chapter.size() <= 100)) &&
+             (!('objective' in data) || (data.objective is string && data.objective.size() <= 120)) &&
+             (!('startAtMs' in data) || data.startAtMs is int) &&
+             (!('endAtMs' in data) || data.endAtMs is int) &&
+             (!('recovered' in data) || data.recovered is bool) &&
              (!('note' in data) || (data.note is string && data.note.size() <= 300));
+    }
+
+    function isValidStudyNote(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() <= 20000 &&
+             (!('subjectName' in data) || (data.subjectName is string && data.subjectName.size() <= 60)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidSharedStudyNote(data, expectedRecipient) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.recipientUid is string && data.recipientUid == expectedRecipient &&
+             data.recipientUid != data.ownerUid &&
+             data.noteId is string && data.noteId.size() >= 1 && data.noteId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() <= 20000 &&
+             (!('subjectName' in data) || (data.subjectName is string && data.subjectName.size() <= 60)) &&
+             (!('ownerUsername' in data) || (data.ownerUsername is string && data.ownerUsername.size() <= 30)) &&
+             (!('ownerDisplayName' in data) || (data.ownerDisplayName is string && data.ownerDisplayName.size() <= 50)) &&
+             (!('ownerAvatarUrl' in data) || (data.ownerAvatarUrl is string && data.ownerAvatarUrl.size() <= 200000)) &&
+             data.sharedAt is timestamp && data.sharedAt <= request.time;
+    }
+
+    function isValidStudyGoal(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.kind in ['DAILY', 'WEEKLY'] &&
+             data.targetMinutes is int &&
+             ((data.kind == 'DAILY' && data.targetMinutes >= 5 && data.targetMinutes <= 1440) ||
+              (data.kind == 'WEEKLY' && data.targetMinutes >= 5 && data.targetMinutes <= 10080)) &&
+             (!('subjectName' in data) || (data.subjectName is string && data.subjectName.size() <= 60)) &&
+             (!('archived' in data) || data.archived is bool) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidStudyRoom(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128 &&
+             data.members is list && data.members.size() >= 1 && data.members.size() <= 20 &&
+             data.ownerUid in data.members &&
+             (!('memberNames' in data) || data.memberNames is map) &&
+             (!('memberAvatars' in data) || data.memberAvatars is map);
     }
 
     function isValidStatusNote(data) {
@@ -233,7 +292,86 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId);
       }
-      // OWNER-ONLY PRIVATE DOCUMENTS (e.g. phone config for contact sync)
+      // OWNER STUDY TOPICS (PER-SUBJECT)
+      match /topics/{topicId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'subjectId', 'subjectName', 'name', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidStudyTopic(incoming());
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidStudyTopic(incoming());
+
+        allow delete: if isOwner(userId);
+      }
+
+      // OWNER PRIVATE STUDY NOTES
+      match /studyNotes/{noteId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'title', 'body', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidStudyNote(incoming());
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidStudyNote(incoming());
+
+        allow delete: if isOwner(userId);
+      }
+
+      // READ-ONLY COPIES OF NOTES SHARED WITH THIS USER
+      match /sharedStudyNotes/{shareId} {
+        allow get, list: if isOwner(userId);
+
+        allow create, update: if isSignedIn() &&
+                                 incoming().ownerUid == request.auth.uid &&
+                                 isValidSharedStudyNote(incoming(), userId);
+
+        allow delete: if isOwner(userId) ||
+                         (isSignedIn() && existing().ownerUid == request.auth.uid);
+      }
+
+      // OWNER TRACKING OF NOTES THEY SHARED TO FRIENDS
+      match /noteShares/{shareId} {
+        allow get, list: if isOwner(userId);
+
+        allow create, update: if isOwner(userId) &&
+                                 incoming().ownerUid == request.auth.uid &&
+                                 incoming().noteId is string && incoming().noteId.size() >= 1 &&
+                                 incoming().recipientUid is string && incoming().recipientUid.size() >= 1 &&
+                                 incoming().sharedAt is timestamp && incoming().sharedAt <= request.time;
+
+        allow delete: if isOwner(userId);
+      }
+
+      // OWNER STUDY GOALS (DAILY & WEEKLY)
+      match /studyGoals/{goalId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'title', 'kind', 'targetMinutes', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidStudyGoal(incoming());
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidStudyGoal(incoming());
+
+        allow delete: if isOwner(userId);
+      }
+
+      // OWNER-ONLY PRIVATE DOCUMENTS (e.g. phone config, studyPrivacy)
       match /private/{docId} {
         allow get, list: if isOwner(userId);
         allow create, update: if isOwner(userId) &&
@@ -487,6 +625,68 @@ service cloud.firestore {
       allow update: if isOwner(userId) &&
                        incoming().userId == existing().userId &&
                        isValidStatusNote(incoming());
+
+      allow delete: if isOwner(userId);
+    }
+
+    // INVITE-ONLY STUDY ROOMS & MEMBER PRESENCE
+    match /studyRooms/{roomId} {
+      allow get: if isSignedIn() && (resource == null || request.auth.uid in existing().members);
+      allow list: if isSignedIn() && request.auth.uid in existing().members;
+
+      allow create: if isSignedIn() &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['name', 'ownerUid', 'members', 'createdAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       isValidStudyRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid in existing().members &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidStudyRoom(incoming()) && (
+                         existing().ownerUid == request.auth.uid ||
+                         (incoming().members.size() == existing().members.size() - 1 && !(request.auth.uid in incoming().members))
+                       );
+
+      allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
+
+      match /presence/{memberUid} {
+        allow get, list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create, update: if isOwner(memberUid) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().status in ['studying', 'break', 'idle'] &&
+                                 (!('subjectName' in incoming()) || (incoming().subjectName is string && incoming().subjectName.size() <= 40)) &&
+                                 incoming().memberUids is list && incoming().memberUids.size() <= 20 &&
+                                 request.auth.uid in incoming().memberUids &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow delete: if isOwner(memberUid);
+      }
+    }
+
+    // OPT-IN FRIENDS LEADERBOARD PROFILES
+    match /studyLeaderboards/{userId} {
+      allow get: if isSignedIn() && (
+        resource == null ||
+        userId == request.auth.uid ||
+        (existing().optedIn == true && request.auth.uid in existing().sharedWith)
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        (existing().optedIn == true && request.auth.uid in existing().sharedWith)
+      );
+
+      allow create, update: if isOwner(userId) &&
+                               incoming().userId == request.auth.uid &&
+                               incoming().optedIn is bool &&
+                               incoming().last7DaysSec is int && incoming().last7DaysSec >= 0 &&
+                               incoming().last30DaysSec is int && incoming().last30DaysSec >= 0 &&
+                               incoming().totalSessionsCount is int && incoming().totalSessionsCount >= 0 &&
+                               incoming().sharedWith is list && incoming().sharedWith.size() <= 200 &&
+                               request.auth.uid in incoming().sharedWith &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
 
       allow delete: if isOwner(userId);
     }

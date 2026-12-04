@@ -213,6 +213,7 @@ data class StudySubject(
     val category: String = "study", // study, fitness, project
     val colorKey: String = "emerald",
     val dailyGoalMinutes: Int = 60,
+    val archived: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -223,8 +224,15 @@ data class StudyLog(
     val userId: String = "",
     val subjectName: String = "",
     val category: String = "study", // study, fitness, project
+    val mode: String = "stopwatch", // stopwatch, countdown, pomodoro
+    val topicName: String = "",
+    val chapter: String = "",
+    val objective: String = "",
     val note: String = "",
     val durationSeconds: Long = 0L,
+    val startAtMs: Long = 0L,
+    val endAtMs: Long = 0L,
+    val recovered: Boolean = false,
     val dateKey: String = "",
     val sharedWith: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null

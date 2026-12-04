@@ -13,6 +13,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.model.PomodoroConfig
+import com.example.data.model.StudyTimerMode
 import com.example.data.prefs.ActiveTimerState
 import com.example.data.prefs.AppPreferences
 import com.example.data.repository.ChatRepository
@@ -40,7 +42,13 @@ object StudyTimerController {
         subjectName: String,
         category: String,
         note: String,
-        friendUids: List<String>
+        friendUids: List<String>,
+        mode: StudyTimerMode = StudyTimerMode.STOPWATCH,
+        topicName: String = "",
+        chapter: String = "",
+        objective: String = "",
+        targetSeconds: Long = 1500L,
+        pomodoroConfig: PomodoroConfig = PomodoroConfig()
     ) {
         val now = System.currentTimeMillis()
         val state = ActiveTimerState(
@@ -50,7 +58,19 @@ object StudyTimerController {
             category = category,
             note = note.trim(),
             effectiveStartEpochMs = now,
-            accumulatedElapsedMs = 0L
+            accumulatedElapsedMs = 0L,
+            mode = mode.key,
+            topicName = topicName.trim().take(100),
+            chapter = chapter.trim().take(100),
+            objective = objective.trim().take(120),
+            targetSeconds = targetSeconds.coerceIn(60L, 12L * 3600L),
+            focusMinutes = pomodoroConfig.focusMinutes.coerceIn(1, 180),
+            shortBreakMinutes = pomodoroConfig.shortBreakMinutes.coerceIn(1, 60),
+            longBreakMinutes = pomodoroConfig.longBreakMinutes.coerceIn(1, 90),
+            totalRounds = pomodoroConfig.rounds.coerceIn(1, 12),
+            noBreaks = pomodoroConfig.noBreaks,
+            skippedBreakSeconds = 0L,
+            sessionStartWallMs = now
         )
         AppPreferences(context).saveTimerState(state)
         _timerState.value = state
@@ -98,6 +118,25 @@ object StudyTimerController {
         runCatching { ContextCompat.startForegroundService(context, intent) }
     }
 
+    fun skipBreak(context: Context, friendUids: List<String>) {
+        val current = _timerState.value
+        if (!current.isActive || current.timerMode != StudyTimerMode.POMODORO) return
+        val now = System.currentTimeMillis()
+        val snap = current.currentPomodoroSnapshot(now) ?: return
+        if (!snap.isBreak) return
+        val updated = current.copy(
+            skippedBreakSeconds = current.skippedBreakSeconds + snap.remainingInPhaseSec.coerceAtLeast(1L)
+        )
+        AppPreferences(context).saveTimerState(updated)
+        _timerState.value = updated
+
+        val intent = Intent(context, StudyTimerService::class.java).apply {
+            action = StudyTimerService.ACTION_REFRESH
+            putStringArrayListExtra(StudyTimerService.EXTRA_FRIEND_UIDS, ArrayList(friendUids))
+        }
+        runCatching { ContextCompat.startForegroundService(context, intent) }
+    }
+
     fun stopAndSave(context: Context, friendUids: List<String>) {
         val intent = Intent(context, StudyTimerService::class.java).apply {
             action = StudyTimerService.ACTION_STOP_AND_SAVE
@@ -139,7 +178,7 @@ class StudyTimerService : Service() {
         val timerState = prefs.loadTimerState()
 
         when (intent?.action) {
-            ACTION_START, ACTION_RESUME -> {
+            ACTION_START, ACTION_RESUME, ACTION_REFRESH -> {
                 if (!timerState.isActive) {
                     stopSelf()
                     return START_NOT_STICKY
@@ -179,8 +218,13 @@ class StudyTimerService : Service() {
                     }
                 }
             }
+            ACTION_SKIP_BREAK -> {
+                StudyTimerController.skipBreak(this, cachedFriendUids)
+            }
             ACTION_STOP_AND_SAVE -> {
-                val elapsedSec = timerState.currentElapsedSeconds().coerceAtLeast(1L)
+                val now = System.currentTimeMillis()
+                val studiedSec = timerState.currentStudiedFocusSeconds(now).coerceAtLeast(1L)
+                val startWall = timerState.sessionStartWallMs.takeIf { it > 0L } ?: timerState.effectiveStartEpochMs
                 StudyTimerController.clearState(this)
                 serviceScope.launch {
                     try {
@@ -190,8 +234,14 @@ class StudyTimerService : Service() {
                                 subjectName = timerState.subjectName,
                                 category = timerState.category,
                                 note = timerState.note,
-                                durationSeconds = elapsedSec,
-                                friendUids = cachedFriendUids
+                                durationSeconds = studiedSec,
+                                friendUids = cachedFriendUids,
+                                mode = timerState.mode,
+                                topicName = timerState.topicName,
+                                chapter = timerState.chapter,
+                                objective = timerState.objective,
+                                startAtMs = startWall,
+                                endAtMs = now
                             )
                         }
                     } finally {
@@ -231,7 +281,7 @@ class StudyTimerService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun promoteToForeground(notification: Notification) {
@@ -265,23 +315,50 @@ class StudyTimerService : Service() {
             serviceFlags()
         )
 
-        val actionLabel = when (state.category) {
-            "fitness" -> "Fitness"
-            "project" -> "Project"
+        val pauseResumeIntent = Intent(this, StudyTimerService::class.java).apply {
+            action = if (state.isRunning) ACTION_PAUSE else ACTION_RESUME
+            putStringArrayListExtra(EXTRA_FRIEND_UIDS, ArrayList(cachedFriendUids))
+        }
+        val pauseResumePending = PendingIntent.getService(
+            this,
+            903,
+            pauseResumeIntent,
+            serviceFlags()
+        )
+
+        val pomoSnap = state.currentPomodoroSnapshot()
+        val actionLabel = when {
+            state.timerMode == StudyTimerMode.POMODORO && pomoSnap != null -> {
+                "Pomodoro ${pomoSnap.phase.label} (${pomoSnap.roundIndex}/${pomoSnap.totalRounds})"
+            }
+            state.timerMode == StudyTimerMode.COUNTDOWN -> "Timer"
+            state.category == "fitness" -> "Fitness"
+            state.category == "project" -> "Project"
             else -> "Studying"
         }
 
+        val topicSuffix = if (state.topicName.isNotBlank()) " · ${state.topicName}" else ""
         val builder = NotificationCompat.Builder(this, NotificationHelper.CHANNEL_STUDY_TIMER)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("$actionLabel: ${state.subjectName}")
+            .setContentTitle("$actionLabel: ${state.subjectName}$topicSuffix")
             .setContentText(
-                if (state.isRunning) state.note.ifBlank { "Timer running in background" }
+                if (state.isRunning) state.note.ifBlank { state.objective.ifBlank { "Focus session active" } }
                 else "Paused • Tap to resume or finish"
             )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
+            .addAction(0, if (state.isRunning) "Pause" else "Resume", pauseResumePending)
             .addAction(0, "Finish & Save", stopPending)
+
+        if (pomoSnap?.isBreak == true && state.isRunning) {
+            val skipIntent = Intent(this, StudyTimerService::class.java).apply {
+                action = ACTION_SKIP_BREAK
+                putStringArrayListExtra(EXTRA_FRIEND_UIDS, ArrayList(cachedFriendUids))
+            }
+            val skipPending = PendingIntent.getService(this, 904, skipIntent, serviceFlags())
+            builder.addAction(0, "Skip Break", skipPending)
+        }
 
         if (state.isRunning && state.effectiveStartEpochMs > 0L) {
             builder.setUsesChronometer(true)
@@ -306,6 +383,8 @@ class StudyTimerService : Service() {
         const val ACTION_START = "com.example.action.STUDY_START"
         const val ACTION_PAUSE = "com.example.action.STUDY_PAUSE"
         const val ACTION_RESUME = "com.example.action.STUDY_RESUME"
+        const val ACTION_REFRESH = "com.example.action.STUDY_REFRESH"
+        const val ACTION_SKIP_BREAK = "com.example.action.STUDY_SKIP_BREAK"
         const val ACTION_STOP_AND_SAVE = "com.example.action.STUDY_STOP_AND_SAVE"
         const val ACTION_DISCARD = "com.example.action.STUDY_DISCARD"
         const val EXTRA_FRIEND_UIDS = "extra_friend_uids"

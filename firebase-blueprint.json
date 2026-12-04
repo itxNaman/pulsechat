@@ -180,13 +180,126 @@
         "userId": { "type": "string", "description": "Owner user ID" },
         "subjectName": { "type": "string", "description": "Subject or activity name" },
         "category": { "type": "string", "enum": ["study", "fitness", "project"], "description": "Category" },
+        "mode": { "type": "string", "enum": ["stopwatch", "countdown", "pomodoro"], "description": "Timer mode" },
+        "topicName": { "type": "string", "description": "Optional topic under subject" },
+        "chapter": { "type": "string", "description": "Optional chapter" },
+        "objective": { "type": "string", "description": "Optional session objective" },
         "note": { "type": "string", "description": "What was studied or accomplished" },
         "durationSeconds": { "type": "integer", "description": "Session duration in seconds" },
+        "startAtMs": { "type": "integer", "description": "Start epoch ms" },
+        "endAtMs": { "type": "integer", "description": "End epoch ms" },
+        "recovered": { "type": "boolean", "description": "Whether session was recovered after reboot" },
         "dateKey": { "type": "string", "description": "Local YYYY-MM-DD key" },
         "sharedWith": { "type": "array", "description": "Owner and friend UIDs allowed to view log" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Log creation timestamp" }
       },
       "required": ["userId", "subjectName", "category", "durationSeconds", "dateKey", "sharedWith", "createdAt"]
+    },
+    "StudyTopic": {
+      "title": "StudyTopic",
+      "description": "Topic nested under a user subject.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "name": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subjectId", "subjectName", "name", "createdAt"]
+    },
+    "StudyNote": {
+      "title": "StudyNote",
+      "description": "Private study note owned by user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "createdAt", "updatedAt"]
+    },
+    "SharedStudyNote": {
+      "title": "SharedStudyNote",
+      "description": "Read-only snapshot of a note shared by a friend.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "noteId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "sharedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "recipientUid", "noteId", "title", "body", "sharedAt"]
+    },
+    "StudyGoal": {
+      "title": "StudyGoal",
+      "description": "Daily or weekly study minute goal.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "kind": { "type": "string", "enum": ["DAILY", "WEEKLY"] },
+        "targetMinutes": { "type": "integer" },
+        "subjectName": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "kind", "targetMinutes", "createdAt", "updatedAt"]
+    },
+    "StudyRoom": {
+      "title": "StudyRoom",
+      "description": "Invite-only collaborative study room.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "members": { "type": "array" },
+        "memberNames": { "type": "object" },
+        "memberAvatars": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "ownerUid", "members", "createdAt"]
+    },
+    "RoomMemberPresence": {
+      "title": "RoomMemberPresence",
+      "description": "Member live studying/break/idle status inside a study room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["studying", "break", "idle"] },
+        "subjectName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "status", "memberUids", "updatedAt"]
+    },
+    "LeaderboardProfile": {
+      "title": "LeaderboardProfile",
+      "description": "Opt-in friends leaderboard study summary.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "optedIn": { "type": "boolean" },
+        "last7DaysSec": { "type": "integer" },
+        "last30DaysSec": { "type": "integer" },
+        "totalSessionsCount": { "type": "integer" },
+        "sharedWith": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "optedIn", "last7DaysSec", "last30DaysSec", "sharedWith", "updatedAt"]
     },
     "StatusNote": {
       "title": "StatusNote",
@@ -332,6 +445,34 @@
     "/users/{userId}/studyLogs/{logId}": {
       "schema": { "$ref": "#/entities/StudyLog" },
       "description": "Daily completed study, fitness, and project logs shared with friends"
+    },
+    "/users/{userId}/topics/{topicId}": {
+      "schema": { "$ref": "#/entities/StudyTopic" },
+      "description": "Owner-managed study topics linked to subjects"
+    },
+    "/users/{userId}/studyNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/StudyNote" },
+      "description": "Owner-only private study notes"
+    },
+    "/users/{userId}/sharedStudyNotes/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedStudyNote" },
+      "description": "Read-only study note snapshots shared with this user"
+    },
+    "/users/{userId}/studyGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/StudyGoal" },
+      "description": "Owner daily and weekly study goals"
+    },
+    "/studyRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/StudyRoom" },
+      "description": "Invite-only collaborative study rooms"
+    },
+    "/studyRooms/{roomId}/presence/{memberUid}": {
+      "schema": { "$ref": "#/entities/RoomMemberPresence" },
+      "description": "Live member presence within a study room"
+    },
+    "/studyLeaderboards/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardProfile" },
+      "description": "Opt-in friends leaderboard metrics"
     },
     "/statusNotes/{userId}": {
       "schema": { "$ref": "#/entities/StatusNote" },

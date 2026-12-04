@@ -5,9 +5,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import com.example.BuildConfig
+import com.example.data.model.PomodoroConfig
+import com.example.data.model.StudyTimerMode
 import com.example.data.music.SpotifyItem
 import com.example.ui.theme.CircadianMode
 import com.example.util.FocusSoundscape
+import com.example.util.PomodoroSnapshot
+import com.example.util.StudoraEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,8 +77,33 @@ data class ActiveTimerState(
     val category: String = "study",
     val note: String = "",
     val effectiveStartEpochMs: Long = 0L,
-    val accumulatedElapsedMs: Long = 0L
+    val accumulatedElapsedMs: Long = 0L,
+    val mode: String = StudyTimerMode.STOPWATCH.key,
+    val topicName: String = "",
+    val chapter: String = "",
+    val objective: String = "",
+    val targetSeconds: Long = 1500L,
+    val focusMinutes: Int = 25,
+    val shortBreakMinutes: Int = 5,
+    val longBreakMinutes: Int = 15,
+    val totalRounds: Int = 4,
+    val noBreaks: Boolean = false,
+    val skippedBreakSeconds: Long = 0L,
+    val sessionStartWallMs: Long = 0L,
+    val bootCount: Int = -1
 ) {
+    val timerMode: StudyTimerMode
+        get() = StudyTimerMode.fromKey(mode)
+
+    val pomodoroConfig: PomodoroConfig
+        get() = PomodoroConfig(
+            focusMinutes = focusMinutes,
+            shortBreakMinutes = shortBreakMinutes,
+            longBreakMinutes = longBreakMinutes,
+            rounds = totalRounds,
+            noBreaks = noBreaks
+        )
+
     fun currentElapsedSeconds(nowMs: Long = System.currentTimeMillis()): Long {
         if (!isActive) return 0L
         val totalMs = if (isRunning) {
@@ -82,7 +111,35 @@ data class ActiveTimerState(
         } else {
             accumulatedElapsedMs.coerceAtLeast(0L)
         }
-        return totalMs / 1000L
+        return (totalMs / 1000L).coerceAtMost(StudoraEngine.MAX_SESSION_SECONDS)
+    }
+
+    fun currentPomodoroSnapshot(nowMs: Long = System.currentTimeMillis()): PomodoroSnapshot? {
+        if (timerMode != StudyTimerMode.POMODORO) return null
+        return StudoraEngine.evaluatePomodoro(
+            config = pomodoroConfig,
+            activeRunningSec = currentElapsedSeconds(nowMs),
+            skippedBreakSec = skippedBreakSeconds
+        )
+    }
+
+    fun currentDisplaySeconds(nowMs: Long = System.currentTimeMillis()): Long {
+        val elapsed = currentElapsedSeconds(nowMs)
+        return when (timerMode) {
+            StudyTimerMode.STOPWATCH -> elapsed
+            StudyTimerMode.COUNTDOWN -> (targetSeconds.coerceAtLeast(60L) - elapsed).coerceAtLeast(0L)
+            StudyTimerMode.POMODORO -> currentPomodoroSnapshot(nowMs)?.remainingInPhaseSec ?: 0L
+        }
+    }
+
+    fun currentStudiedFocusSeconds(nowMs: Long = System.currentTimeMillis()): Long {
+        return StudoraEngine.studiedSecondsForSession(
+            mode = timerMode,
+            elapsedRunningSec = currentElapsedSeconds(nowMs),
+            targetSeconds = targetSeconds,
+            pomodoroConfig = pomodoroConfig,
+            skippedBreakSeconds = skippedBreakSeconds
+        )
     }
 }
 
@@ -379,7 +436,20 @@ class AppPreferences(context: Context) {
             category = prefs.getString(KEY_TIMER_CATEGORY, "study") ?: "study",
             note = prefs.getString(KEY_TIMER_NOTE, "") ?: "",
             effectiveStartEpochMs = prefs.getLong(KEY_TIMER_START_MS, 0L),
-            accumulatedElapsedMs = prefs.getLong(KEY_TIMER_ACCUM_MS, 0L)
+            accumulatedElapsedMs = prefs.getLong(KEY_TIMER_ACCUM_MS, 0L),
+            mode = prefs.getString(KEY_TIMER_MODE, StudyTimerMode.STOPWATCH.key) ?: StudyTimerMode.STOPWATCH.key,
+            topicName = prefs.getString(KEY_TIMER_TOPIC, "") ?: "",
+            chapter = prefs.getString(KEY_TIMER_CHAPTER, "") ?: "",
+            objective = prefs.getString(KEY_TIMER_OBJECTIVE, "") ?: "",
+            targetSeconds = prefs.getLong(KEY_TIMER_TARGET_SEC, 1500L),
+            focusMinutes = prefs.getInt(KEY_TIMER_POMO_FOCUS, 25),
+            shortBreakMinutes = prefs.getInt(KEY_TIMER_POMO_SHORT, 5),
+            longBreakMinutes = prefs.getInt(KEY_TIMER_POMO_LONG, 15),
+            totalRounds = prefs.getInt(KEY_TIMER_POMO_ROUNDS, 4),
+            noBreaks = prefs.getBoolean(KEY_TIMER_POMO_NO_BREAKS, false),
+            skippedBreakSeconds = prefs.getLong(KEY_TIMER_SKIPPED_BREAK_SEC, 0L),
+            sessionStartWallMs = prefs.getLong(KEY_TIMER_WALL_START_MS, 0L),
+            bootCount = prefs.getInt(KEY_TIMER_BOOT_COUNT, -1)
         )
     }
 
@@ -392,6 +462,19 @@ class AppPreferences(context: Context) {
             .putString(KEY_TIMER_NOTE, state.note)
             .putLong(KEY_TIMER_START_MS, state.effectiveStartEpochMs)
             .putLong(KEY_TIMER_ACCUM_MS, state.accumulatedElapsedMs)
+            .putString(KEY_TIMER_MODE, state.mode)
+            .putString(KEY_TIMER_TOPIC, state.topicName)
+            .putString(KEY_TIMER_CHAPTER, state.chapter)
+            .putString(KEY_TIMER_OBJECTIVE, state.objective)
+            .putLong(KEY_TIMER_TARGET_SEC, state.targetSeconds)
+            .putInt(KEY_TIMER_POMO_FOCUS, state.focusMinutes)
+            .putInt(KEY_TIMER_POMO_SHORT, state.shortBreakMinutes)
+            .putInt(KEY_TIMER_POMO_LONG, state.longBreakMinutes)
+            .putInt(KEY_TIMER_POMO_ROUNDS, state.totalRounds)
+            .putBoolean(KEY_TIMER_POMO_NO_BREAKS, state.noBreaks)
+            .putLong(KEY_TIMER_SKIPPED_BREAK_SEC, state.skippedBreakSeconds)
+            .putLong(KEY_TIMER_WALL_START_MS, state.sessionStartWallMs)
+            .putInt(KEY_TIMER_BOOT_COUNT, state.bootCount)
             .apply()
     }
 
@@ -435,5 +518,18 @@ class AppPreferences(context: Context) {
         const val KEY_TIMER_NOTE = "timer_note"
         const val KEY_TIMER_START_MS = "timer_start_ms"
         const val KEY_TIMER_ACCUM_MS = "timer_accum_ms"
+        const val KEY_TIMER_MODE = "timer_mode"
+        const val KEY_TIMER_TOPIC = "timer_topic"
+        const val KEY_TIMER_CHAPTER = "timer_chapter"
+        const val KEY_TIMER_OBJECTIVE = "timer_objective"
+        const val KEY_TIMER_TARGET_SEC = "timer_target_sec"
+        const val KEY_TIMER_POMO_FOCUS = "timer_pomo_focus"
+        const val KEY_TIMER_POMO_SHORT = "timer_pomo_short"
+        const val KEY_TIMER_POMO_LONG = "timer_pomo_long"
+        const val KEY_TIMER_POMO_ROUNDS = "timer_pomo_rounds"
+        const val KEY_TIMER_POMO_NO_BREAKS = "timer_pomo_no_breaks"
+        const val KEY_TIMER_SKIPPED_BREAK_SEC = "timer_skipped_break_sec"
+        const val KEY_TIMER_WALL_START_MS = "timer_wall_start_ms"
+        const val KEY_TIMER_BOOT_COUNT = "timer_boot_count"
     }
 }

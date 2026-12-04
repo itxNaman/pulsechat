@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -55,6 +58,8 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Waves
@@ -111,16 +116,21 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.data.model.PomodoroConfig
 import com.example.data.model.StudyCategory
 import com.example.data.model.StudyLog
+import com.example.data.model.StudyPrivacySettings
 import com.example.data.model.StudyStatus
 import com.example.data.model.StudySubject
+import com.example.data.model.StudyTimerMode
+import com.example.data.model.StudyTopic
 import com.example.data.model.UserProfile
 import com.example.data.music.SpotifyItem
 import com.example.data.music.SpotifyNowPlaying
 import com.example.data.music.SpotifyService
 import com.example.data.prefs.AppPreferences
 import com.example.data.repository.ChatRepository
+import com.example.data.repository.StudoraRepository
 import com.example.service.StudyTimerController
 import com.example.ui.chat.UserAvatar
 import com.example.ui.components.BreathingFocusAura
@@ -131,6 +141,7 @@ import com.example.ui.theme.LocalAmbientUiSettings
 import com.example.ui.theme.ambientCircadianBackdrop
 import com.example.util.FocusSoundscape
 import com.example.util.FocusSoundscapePlayer
+import com.example.util.StudoraEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -152,6 +163,7 @@ fun LibraryTabContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val appPrefs = preferences ?: remember(context) { AppPreferences(context) }
+    val studoraRepository = remember(repository) { StudoraRepository(repository.firestoreDb()) }
     val settingsState by appPrefs.settings.collectAsStateWithLifecycle()
     val soundscapeState by FocusSoundscapePlayer.state.collectAsStateWithLifecycle()
     val ambientUi = LocalAmbientUiSettings.current
@@ -159,6 +171,46 @@ fun LibraryTabContent(
 
     val timerState by StudyTimerController.timerState.collectAsStateWithLifecycle()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val allMyLogsStream by remember(currentUserId) {
+        studoraRepository.observeAllMyStudyLogs()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val effectiveAllLogs = remember(allMyLogsStream, myTodayLogs) {
+        if (allMyLogsStream.isNotEmpty()) allMyLogsStream else myTodayLogs
+    }
+    val myTopics by remember(currentUserId) {
+        studoraRepository.observeMyTopics()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val myNotes by remember(currentUserId) {
+        studoraRepository.observeMyNotes()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val sharedWithMeNotes by remember(currentUserId) {
+        studoraRepository.observeSharedWithMeNotes()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val noteShareRefs by remember(currentUserId) {
+        studoraRepository.observeNoteShareRefs()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val myGoals by remember(currentUserId) {
+        studoraRepository.observeMyGoals()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val myRooms by remember(currentUserId) {
+        studoraRepository.observeMyStudyRooms()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val studyPrivacy by remember(currentUserId) {
+        studoraRepository.observeStudyPrivacy()
+    }.collectAsStateWithLifecycle(initialValue = StudyPrivacySettings(userId = currentUserId))
+    val leaderboardProfiles by remember(currentUserId) {
+        studoraRepository.observeFriendsLeaderboard()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val friendProfiles = remember(friendUids, peerProfiles) {
+        friendUids.mapNotNull { peerProfiles[it] }
+    }
+    val myProfile = peerProfiles[currentUserId]
+
+    val (currentStreakDays, _) = remember(effectiveAllLogs) {
+        StudoraEngine.computeStreaks(effectiveAllLogs)
+    }
 
     val anyStudying = timerState.isRunning || studyStatuses.any { it.studying }
     LaunchedEffect(anyStudying) {
@@ -168,16 +220,58 @@ fun LibraryTabContent(
         }
     }
 
+    // Auto-complete Countdown or Pomodoro session when target expires while active
+    LaunchedEffect(timerState.isActive, timerState.isRunning, nowMs) {
+        if (timerState.isActive && timerState.isRunning) {
+            val reachedCountdown = timerState.timerMode == StudyTimerMode.COUNTDOWN &&
+                timerState.currentDisplaySeconds(nowMs) <= 0L
+            val reachedPomodoro = timerState.timerMode == StudyTimerMode.POMODORO &&
+                timerState.currentPomodoroSnapshot(nowMs)?.isFinished == true
+            if (reachedCountdown || reachedPomodoro) {
+                StudyTimerController.stopAndSave(context, friendUids)
+                FocusSoundscapePlayer.pause()
+                Toast.makeText(
+                    context,
+                    if (reachedPomodoro) "Pomodoro complete! Focus time saved." else "Countdown complete! Focus session saved.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    LaunchedEffect(studyPrivacy.leaderboardOptIn, effectiveAllLogs.size, friendUids.size) {
+        if (studyPrivacy.leaderboardOptIn && repository.currentUserId() != null) {
+            studoraRepository.syncLeaderboardSummary(
+                optedIn = true,
+                myProfile = myProfile,
+                allLogs = effectiveAllLogs,
+                friendUids = friendUids
+            )
+        }
+    }
+
     var selectedSubjectName by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("study") }
+    var selectedTopicName by remember { mutableStateOf("") }
+    var selectedTimerMode by remember { mutableStateOf(StudyTimerMode.STOPWATCH) }
+    var countdownMinutes by remember { mutableIntStateOf(25) }
+    var showCustomCountdownDialog by remember { mutableStateOf(false) }
+    var pomodoroConfig by remember { mutableStateOf(PomodoroConfig()) }
+    var showPomodoroConfigDialog by remember { mutableStateOf(false) }
     var timerNote by remember { mutableStateOf("") }
+    var timerChapter by remember { mutableStateOf("") }
+    var timerObjective by remember { mutableStateOf("") }
     var showIntentionEditor by remember { mutableStateOf(false) }
     var showSubjectSheet by remember { mutableStateOf(false) }
     var showLogsAndSubjectsSheet by remember { mutableStateOf(false) }
     var showAddSubjectDialog by remember { mutableStateOf(false) }
+    var showArchivedSubjects by remember { mutableStateOf(false) }
+    var topicManageSubject by remember { mutableStateOf<StudySubject?>(null) }
     var quickLogSubject by remember { mutableStateOf<StudySubject?>(null) }
     var selectedFriendStatus by remember { mutableStateOf<StudyStatus?>(null) }
     var sheetSegmentIndex by remember { mutableIntStateOf(0) } // 0 = Today's Log, 1 = Subjects
+    var activeSubScreen by remember { mutableStateOf<StudoraSubScreen?>(null) }
+    val libraryListState = rememberLazyListState()
 
     // Spotify state (live API data only — no mock data)
     var spotifyNowPlaying by remember { mutableStateOf<SpotifyNowPlaying?>(null) }
@@ -203,10 +297,14 @@ fun LibraryTabContent(
         }
     }
 
-    LaunchedEffect(mySubjects) {
-        if (selectedSubjectName.isBlank() && mySubjects.isNotEmpty()) {
-            selectedSubjectName = mySubjects.first().name
-            selectedCategory = mySubjects.first().category
+    val activeSubjects = remember(mySubjects) {
+        mySubjects.filter { !it.archived }
+    }
+
+    LaunchedEffect(activeSubjects) {
+        if (selectedSubjectName.isBlank() && activeSubjects.isNotEmpty()) {
+            selectedSubjectName = activeSubjects.first().name
+            selectedCategory = activeSubjects.first().category
         }
     }
 
@@ -250,10 +348,11 @@ fun LibraryTabContent(
             nowMs = nowMs,
             onDismiss = { selectedFriendStatus = null }
         )
+        return
     }
 
-    val effectiveSubjects = remember(mySubjects) {
-        if (mySubjects.isNotEmpty()) mySubjects
+    val effectiveSubjects = remember(activeSubjects) {
+        if (activeSubjects.isNotEmpty()) activeSubjects
         else listOf(
             StudySubject(id = "default_math", name = "Math", category = "study"),
             StudySubject(id = "default_gym", name = "Workout", category = "fitness"),
@@ -268,7 +367,81 @@ fun LibraryTabContent(
     }
     val currentCategoryKey = if (timerState.isActive) timerState.category else selectedCategory
 
+    // Sub-screen navigation host (History, Analytics, Notes, Rooms, Goals, Leaderboard)
+    when (activeSubScreen) {
+        StudoraSubScreen.HISTORY -> {
+            StudoraHistoryScreen(
+                allLogs = effectiveAllLogs,
+                subjects = mySubjects,
+                studoraRepository = studoraRepository,
+                onBack = { activeSubScreen = null }
+            )
+            return
+        }
+        StudoraSubScreen.ANALYTICS -> {
+            StudoraAnalyticsScreen(
+                allLogs = effectiveAllLogs,
+                onBack = { activeSubScreen = null }
+            )
+            return
+        }
+        StudoraSubScreen.NOTES -> {
+            StudoraNotesScreen(
+                myNotes = myNotes,
+                sharedWithMeNotes = sharedWithMeNotes,
+                noteShareRefs = noteShareRefs,
+                subjects = mySubjects,
+                myProfile = myProfile,
+                friendProfiles = friendProfiles,
+                studoraRepository = studoraRepository,
+                onBack = { activeSubScreen = null }
+            )
+            return
+        }
+        StudoraSubScreen.ROOMS -> {
+            StudoraRoomsScreen(
+                rooms = myRooms,
+                currentUserId = currentUserId,
+                myProfile = myProfile,
+                currentSubjectName = currentSubjectLabel,
+                friendProfiles = friendProfiles,
+                studoraRepository = studoraRepository,
+                onBack = { activeSubScreen = null }
+            )
+            return
+        }
+        StudoraSubScreen.GOALS -> {
+            StudoraGoalsScreen(
+                goals = myGoals,
+                allLogs = effectiveAllLogs,
+                subjects = mySubjects,
+                topics = myTopics,
+                notes = myNotes,
+                myProfile = myProfile,
+                currentUserId = currentUserId,
+                studoraRepository = studoraRepository,
+                onBack = { activeSubScreen = null }
+            )
+            return
+        }
+        StudoraSubScreen.LEADERBOARD -> {
+            StudoraLeaderboardScreen(
+                leaderboardProfiles = leaderboardProfiles,
+                privacySettings = studyPrivacy,
+                currentUserId = currentUserId,
+                myProfile = myProfile,
+                allLogs = effectiveAllLogs,
+                friendUids = friendUids,
+                studoraRepository = studoraRepository,
+                onBack = { activeSubScreen = null }
+            )
+            return
+        }
+        null -> Unit
+    }
+
     LazyColumn(
+        state = libraryListState,
         modifier = modifier
             .fillMaxSize()
             .ambientCircadianBackdrop(
@@ -389,10 +562,19 @@ fun LibraryTabContent(
             }
         }
 
-        // 2. Centered Airy Focus Stage (Zero clutter, 1 subject pill + breathing timer aura + 1 CTA)
+        // 2. Centered Airy Focus Stage (Stopwatch / Countdown / Pomodoro + Subject/Topic + CTA)
         item {
             val isRunning = timerState.isRunning
-            val displayElapsedSec = timerState.currentElapsedSeconds(nowMs)
+            val activePomo = if (timerState.isActive) timerState.currentPomodoroSnapshot(nowMs) else null
+            val displaySeconds = if (timerState.isActive) {
+                timerState.currentDisplaySeconds(nowMs)
+            } else {
+                when (selectedTimerMode) {
+                    StudyTimerMode.STOPWATCH -> 0L
+                    StudyTimerMode.COUNTDOWN -> countdownMinutes * 60L
+                    StudyTimerMode.POMODORO -> pomodoroConfig.focusMinutes * 60L
+                }
+            }
             val heroPrimary = ambientUi.circadianMood?.primaryGlow ?: MaterialTheme.colorScheme.primary
             val heroSecondary = ambientUi.circadianMood?.secondaryGlow ?: MaterialTheme.colorScheme.secondary
             val heroBrush = Brush.verticalGradient(
@@ -410,6 +592,10 @@ fun LibraryTabContent(
                     )
                 }
             )
+
+            val subjectTopics = remember(myTopics, currentSubjectLabel) {
+                myTopics.filter { !it.archived && it.subjectName.equals(currentSubjectLabel, ignoreCase = true) }
+            }
 
             Surface(
                 shape = RoundedCornerShape(28.dp),
@@ -436,236 +622,419 @@ fun LibraryTabContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 26.dp),
+                            .padding(horizontal = 24.dp, vertical = 22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                    // Single interactive Subject Selector Pill
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable(enabled = !timerState.isActive) { showSubjectSheet = true }
-                            .testTag("library_subject_selector_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = categoryIcon(currentCategoryKey),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = currentSubjectLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!timerState.isActive) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Choose subject",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
+                        if (!timerState.isActive) {
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                StudyTimerMode.entries.forEachIndexed { idx, mode ->
+                                    SegmentedButton(
+                                        selected = selectedTimerMode == mode,
+                                        onClick = {
+                                            performHaptic(HapticFeedbackType.TextHandleMove)
+                                            selectedTimerMode = mode
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(idx, StudyTimerMode.entries.size),
+                                        modifier = Modifier.testTag("timer_mode_${mode.key}"),
+                                        label = { Text(mode.label, maxLines = 1) }
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                        } else if (activePomo != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (activePomo.isBreak) {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                },
+                                modifier = Modifier.testTag("pomodoro_active_phase_badge")
+                            ) {
+                                Text(
+                                    text = "${activePomo.phase.label} · Round ${activePomo.roundIndex}/${activePomo.totalRounds}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(22.dp))
-
-                    Text(
-                        text = formatHms(displayElapsedSec),
-                        style = MaterialTheme.typography.displayMedium.copy(
-                            fontFeatureSettings = "tnum",
-                            letterSpacing = 2.sp
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("library_timer_display")
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    if (!timerState.isActive) {
-                        if (showIntentionEditor) {
-                            OutlinedTextField(
-                                value = timerNote,
-                                onValueChange = { if (it.length <= 100) timerNote = it },
-                                placeholder = { Text("Intention for this session...") },
-                                singleLine = true,
-                                trailingIcon = {
-                                    IconButton(onClick = { showIntentionEditor = false }) {
-                                        Icon(Icons.Default.Check, contentDescription = "Done")
-                                    }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp)
-                                    .testTag("library_timer_note_input")
-                            )
-                        } else {
+                        // Single interactive Subject Selector Pill
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(enabled = !timerState.isActive) { showSubjectSheet = true }
+                                .testTag("library_subject_selector_pill")
+                        ) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { showIntentionEditor = true }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.EditNote,
+                                    imageVector = categoryIcon(currentCategoryKey),
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = timerNote.ifBlank { "Add an intention (optional)" },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (timerNote.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = buildString {
+                                        append(currentSubjectLabel)
+                                        val topic = if (timerState.isActive) timerState.topicName else selectedTopicName
+                                        if (topic.isNotBlank()) append(" · $topic")
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (!timerState.isActive) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Choose subject",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
-                    } else {
-                        Text(
-                            text = when {
-                                timerState.note.isNotBlank() -> timerState.note
-                                timerState.isRunning -> "Session active in background"
-                                else -> "Paused"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
 
-                    Spacer(modifier = Modifier.height(22.dp))
-
-                    if (!timerState.isActive) {
-                        Button(
-                            onClick = {
-                                val targetName = selectedSubjectName.ifBlank { "General Study" }
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.POST_NOTIFICATIONS
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (!granted) {
-                                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
+                        if (!timerState.isActive && subjectTopics.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                item {
+                                    FilterChip(
+                                        selected = selectedTopicName.isBlank(),
+                                        onClick = { selectedTopicName = "" },
+                                        label = { Text("Any topic") }
+                                    )
                                 }
-                                StudyTimerController.startTimer(
-                                    context = context,
-                                    subjectName = targetName,
-                                    category = selectedCategory,
-                                    note = timerNote,
-                                    friendUids = friendUids
-                                )
-                                performHaptic(HapticFeedbackType.LongPress)
-                                FocusSoundscapePlayer.syncWithTimer(
-                                    isTimerRunning = true,
-                                    preferredSoundscape = settingsState.focusSoundscape,
-                                    volume = settingsState.focusSoundscapeVolume
-                                )
-                                Toast.makeText(context, "Focus session live", Toast.LENGTH_SHORT).show()
-                            },
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("library_start_timer_button")
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Start Focus", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                items(subjectTopics, key = { it.id }) { topic ->
+                                    FilterChip(
+                                        selected = selectedTopicName == topic.name,
+                                        onClick = {
+                                            selectedTopicName = if (selectedTopicName == topic.name) "" else topic.name
+                                        },
+                                        label = { Text(topic.name) }
+                                    )
+                                }
+                            }
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    performHaptic(HapticFeedbackType.TextHandleMove)
-                                    if (timerState.isRunning) {
-                                        StudyTimerController.pauseTimer(context, friendUids)
-                                        FocusSoundscapePlayer.pause()
+
+                        if (!timerState.isActive && selectedTimerMode == StudyTimerMode.COUNTDOWN) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf(15, 25, 45, 60)) { mins ->
+                                    FilterChip(
+                                        selected = countdownMinutes == mins,
+                                        onClick = { countdownMinutes = mins },
+                                        label = { Text("${mins}m") },
+                                        modifier = Modifier.testTag("countdown_preset_$mins")
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = countdownMinutes !in listOf(15, 25, 45, 60),
+                                        onClick = { showCustomCountdownDialog = true },
+                                        label = {
+                                            Text(
+                                                if (countdownMinutes !in listOf(15, 25, 45, 60)) "${countdownMinutes}m" else "Custom"
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("countdown_custom_button")
+                                    )
+                                }
+                            }
+                        } else if (!timerState.isActive && selectedTimerMode == StudyTimerMode.POMODORO) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { showPomodoroConfigDialog = true }
+                                    .testTag("pomodoro_config_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    val summaryText = if (pomodoroConfig.noBreaks) {
+                                        "${pomodoroConfig.focusMinutes}m focus · ${pomodoroConfig.rounds} rounds · No breaks"
                                     } else {
-                                        StudyTimerController.resumeTimer(context, friendUids)
-                                        FocusSoundscapePlayer.syncWithTimer(
-                                            isTimerRunning = true,
-                                            preferredSoundscape = settingsState.focusSoundscape,
-                                            volume = settingsState.focusSoundscapeVolume
+                                        "${pomodoroConfig.focusMinutes}m / ${pomodoroConfig.shortBreakMinutes}m / ${pomodoroConfig.longBreakMinutes}m · ${pomodoroConfig.rounds}r"
+                                    }
+                                    Text(summaryText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        Text(
+                            text = formatHms(displaySeconds),
+                            style = MaterialTheme.typography.displayMedium.copy(
+                                fontFeatureSettings = "tnum",
+                                letterSpacing = 2.sp
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("library_timer_display")
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        if (!timerState.isActive) {
+                            if (showIntentionEditor) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = timerNote,
+                                        onValueChange = { if (it.length <= 100) timerNote = it },
+                                        placeholder = { Text("Intention for this session...") },
+                                        singleLine = true,
+                                        trailingIcon = {
+                                            IconButton(onClick = { showIntentionEditor = false }) {
+                                                Icon(Icons.Default.Check, contentDescription = "Done")
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("library_timer_note_input")
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(
+                                            value = timerChapter,
+                                            onValueChange = { if (it.length <= 80) timerChapter = it },
+                                            placeholder = { Text("Chapter (optional)") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("library_timer_chapter_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = timerObjective,
+                                            onValueChange = { if (it.length <= 100) timerObjective = it },
+                                            placeholder = { Text("Objective") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("library_timer_objective_input")
                                         )
                                     }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp)
-                                    .testTag("library_pause_resume_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (timerState.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (timerState.isRunning) "Pause" else "Resume")
+                                }
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { showIntentionEditor = true }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.EditNote,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    val preview = listOf(timerNote, timerChapter, timerObjective)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · ")
+                                    Text(
+                                        text = preview.ifBlank { "Add chapter, objective or intention" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (preview.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
+                        } else {
+                            val activeMeta = listOf(timerState.chapter, timerState.objective, timerState.note)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            Text(
+                                text = when {
+                                    activeMeta.isNotBlank() -> activeMeta
+                                    timerState.isRunning -> "Session active in background"
+                                    else -> "Paused"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        if (!timerState.isActive) {
                             Button(
                                 onClick = {
+                                    val targetName = selectedSubjectName.ifBlank { "General Study" }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.POST_NOTIFICATIONS
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (!granted) {
+                                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }
+                                    StudyTimerController.startTimer(
+                                        context = context,
+                                        subjectName = targetName,
+                                        category = selectedCategory,
+                                        note = timerNote,
+                                        friendUids = friendUids,
+                                        mode = selectedTimerMode,
+                                        topicName = selectedTopicName,
+                                        chapter = timerChapter,
+                                        objective = timerObjective,
+                                        targetSeconds = countdownMinutes * 60L,
+                                        pomodoroConfig = pomodoroConfig
+                                    )
                                     performHaptic(HapticFeedbackType.LongPress)
-                                    StudyTimerController.stopAndSave(context, friendUids)
-                                    FocusSoundscapePlayer.pause()
-                                    timerNote = ""
-                                    showIntentionEditor = false
-                                    Toast.makeText(context, "Session saved", Toast.LENGTH_SHORT).show()
+                                    FocusSoundscapePlayer.syncWithTimer(
+                                        isTimerRunning = true,
+                                        preferredSoundscape = settingsState.focusSoundscape,
+                                        volume = settingsState.focusSoundscapeVolume
+                                    )
+                                    Toast.makeText(context, "Focus session live", Toast.LENGTH_SHORT).show()
                                 },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
-                                    .weight(1.25f)
-                                    .height(50.dp)
-                                    .testTag("library_finish_save_button")
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("library_start_timer_button")
                             ) {
-                                Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Finish")
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Start Focus", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (activePomo?.isBreak == true && timerState.isRunning) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            performHaptic(HapticFeedbackType.TextHandleMove)
+                                            StudyTimerController.skipBreak(context, friendUids)
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(44.dp)
+                                            .testTag("library_skip_break_button")
+                                    ) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Skip Break")
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            performHaptic(HapticFeedbackType.TextHandleMove)
+                                            if (timerState.isRunning) {
+                                                StudyTimerController.pauseTimer(context, friendUids)
+                                                FocusSoundscapePlayer.pause()
+                                            } else {
+                                                StudyTimerController.resumeTimer(context, friendUids)
+                                                FocusSoundscapePlayer.syncWithTimer(
+                                                    isTimerRunning = true,
+                                                    preferredSoundscape = settingsState.focusSoundscape,
+                                                    volume = settingsState.focusSoundscapeVolume
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(50.dp)
+                                            .testTag("library_pause_resume_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (timerState.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (timerState.isRunning) "Pause" else "Resume")
+                                    }
 
-                            IconButton(
-                                onClick = {
-                                    performHaptic(HapticFeedbackType.TextHandleMove)
-                                    StudyTimerController.discard(context, friendUids)
-                                    FocusSoundscapePlayer.pause()
-                                },
-                                modifier = Modifier.testTag("library_discard_timer_button")
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "Discard Timer",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
+                                    Button(
+                                        onClick = {
+                                            performHaptic(HapticFeedbackType.LongPress)
+                                            StudyTimerController.stopAndSave(context, friendUids)
+                                            FocusSoundscapePlayer.pause()
+                                            timerNote = ""
+                                            timerChapter = ""
+                                            timerObjective = ""
+                                            showIntentionEditor = false
+                                            Toast.makeText(context, "Session saved", Toast.LENGTH_SHORT).show()
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .weight(1.25f)
+                                            .height(50.dp)
+                                            .testTag("library_finish_save_button")
+                                    ) {
+                                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Finish")
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            performHaptic(HapticFeedbackType.TextHandleMove)
+                                            StudyTimerController.discard(context, friendUids)
+                                            FocusSoundscapePlayer.pause()
+                                        },
+                                        modifier = Modifier.testTag("library_discard_timer_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Discard Timer",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            }
+        }
+
+        // 2a. Studora Suite Hub (History, Analytics, Notes, Rooms, Goals & Badges, Leaderboard)
+        item {
+            StudoraSuiteHubCard(
+                sessionsCount = effectiveAllLogs.size,
+                streakDays = currentStreakDays,
+                notesCount = myNotes.size + sharedWithMeNotes.size,
+                roomsCount = myRooms.size,
+                activeGoalsCount = myGoals.count { !it.archived },
+                leaderboardJoined = studyPrivacy.leaderboardOptIn,
+                onNavigate = { activeSubScreen = it }
+            )
         }
 
         // 2b. Offline Procedural Focus Soundscapes
@@ -1019,7 +1388,24 @@ fun LibraryTabContent(
                             }
                         }
                     } else {
-                        if (mySubjects.isEmpty()) {
+                        val visibleSubjects = mySubjects.filter { it.archived == showArchivedSubjects }
+                        if (mySubjects.isNotEmpty()) {
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = !showArchivedSubjects,
+                                        onClick = { showArchivedSubjects = false },
+                                        label = { Text("Active (${mySubjects.count { !it.archived }})") }
+                                    )
+                                    FilterChip(
+                                        selected = showArchivedSubjects,
+                                        onClick = { showArchivedSubjects = true },
+                                        label = { Text("Archived (${mySubjects.count { it.archived }})") }
+                                    )
+                                }
+                            }
+                        }
+                        if (visibleSubjects.isEmpty()) {
                             item {
                                 OutlinedButton(
                                     onClick = { showAddSubjectDialog = true },
@@ -1028,25 +1414,42 @@ fun LibraryTabContent(
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Add Math, Fitness, or a Project")
+                                    Text(if (showArchivedSubjects) "No archived subjects" else "Add Math, Fitness, or a Project")
                                 }
                             }
                         } else {
-                            items(mySubjects, key = { it.id }) { subject ->
+                            items(visibleSubjects, key = { it.id }) { subject ->
+                                val subTopicsCount = myTopics.count {
+                                    it.subjectName.equals(subject.name, ignoreCase = true) && !it.archived
+                                }
                                 SubjectManageCard(
                                     subject = subject,
+                                    topicsCount = subTopicsCount,
                                     onStartTimer = {
                                         selectedSubjectName = subject.name
                                         selectedCategory = subject.category
+                                        selectedTopicName = ""
                                         showLogsAndSubjectsSheet = false
                                         StudyTimerController.startTimer(
                                             context = context,
                                             subjectName = subject.name,
                                             category = subject.category,
                                             note = timerNote,
-                                            friendUids = friendUids
+                                            friendUids = friendUids,
+                                            mode = selectedTimerMode,
+                                            topicName = selectedTopicName,
+                                            chapter = timerChapter,
+                                            objective = timerObjective,
+                                            targetSeconds = countdownMinutes * 60L,
+                                            pomodoroConfig = pomodoroConfig
                                         )
                                         Toast.makeText(context, "Started ${subject.name}", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onManageTopics = { topicManageSubject = subject },
+                                    onToggleArchive = {
+                                        scope.launch {
+                                            studoraRepository.toggleSubjectArchived(subject.id, !subject.archived)
+                                        }
                                     },
                                     onQuickLog = { quickLogSubject = subject },
                                     onDelete = {
@@ -1139,6 +1542,57 @@ fun LibraryTabContent(
                 Toast.makeText(context, "Disconnected Spotify account", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showSpotifyConnectSheet = false }
+        )
+    }
+
+    if (showCustomCountdownDialog) {
+        CustomCountdownDialog(
+            initialMinutes = countdownMinutes,
+            onDismiss = { showCustomCountdownDialog = false },
+            onConfirm = { mins ->
+                countdownMinutes = mins
+                showCustomCountdownDialog = false
+            }
+        )
+    }
+
+    if (showPomodoroConfigDialog) {
+        PomodoroConfigDialog(
+            initial = pomodoroConfig,
+            onDismiss = { showPomodoroConfigDialog = false },
+            onConfirm = { updated ->
+                pomodoroConfig = updated
+                showPomodoroConfigDialog = false
+            }
+        )
+    }
+
+    topicManageSubject?.let { subj ->
+        val subjectTopics = remember(myTopics, subj.name) {
+            myTopics.filter { it.subjectName.equals(subj.name, ignoreCase = true) }
+        }
+        SubjectTopicsDialog(
+            subject = subj,
+            topics = subjectTopics,
+            onDismiss = { topicManageSubject = null },
+            onAddTopic = { topicName ->
+                scope.launch {
+                    val res = studoraRepository.addTopic(subj.id, subj.name, topicName)
+                    if (res.isFailure) {
+                        Toast.makeText(context, res.exceptionOrNull()?.message ?: "Could not add topic", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onToggleTopicArchived = { topic ->
+                scope.launch {
+                    studoraRepository.toggleTopicArchived(topic.id, !topic.archived)
+                }
+            },
+            onDeleteTopic = { topic ->
+                scope.launch {
+                    studoraRepository.deleteTopic(topic.id)
+                }
+            }
         )
     }
 }
@@ -1427,7 +1881,10 @@ private fun SummaryStatBox(
 @Composable
 private fun SubjectManageCard(
     subject: StudySubject,
+    topicsCount: Int,
     onStartTimer: () -> Unit,
+    onManageTopics: () -> Unit,
+    onToggleArchive: () -> Unit,
     onQuickLog: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1439,37 +1896,126 @@ private fun SubjectManageCard(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(categoryIcon(subject.category), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(categoryIcon(subject.category), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(subject.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "${StudyCategory.fromKey(subject.category).label} · $topicsCount topics",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!subject.archived) {
+                    IconButton(onClick = onStartTimer) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Start Timer", tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                IconButton(onClick = onToggleArchive) {
+                    Icon(
+                        imageVector = if (subject.archived) Icons.Default.Unarchive else Icons.Default.Archive,
+                        contentDescription = if (subject.archived) "Restore Subject" else "Archive Subject",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                }
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(subject.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
-                Text(StudyCategory.fromKey(subject.category).label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            TextButton(onClick = onQuickLog) {
-                Text("+ Log")
-            }
-            IconButton(onClick = onStartTimer) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "Start Timer", tint = MaterialTheme.colorScheme.primary)
-            }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = onQuickLog) {
+                    Text("+ Log Session")
+                }
+                TextButton(onClick = onManageTopics) {
+                    Text("Topics ($topicsCount)")
+                }
             }
         }
     }
+}
+
+@Composable
+private fun SubjectTopicsDialog(
+    subject: StudySubject,
+    topics: List<StudyTopic>,
+    onDismiss: () -> Unit,
+    onAddTopic: (String) -> Unit,
+    onToggleTopicArchived: (StudyTopic) -> Unit,
+    onDeleteTopic: (StudyTopic) -> Unit
+) {
+    var topicName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${subject.name} Topics", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = topicName,
+                        onValueChange = { if (it.length <= 100) topicName = it },
+                        placeholder = { Text("Add topic (e.g., Integration)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        enabled = topicName.trim().isNotEmpty(),
+                        onClick = {
+                            onAddTopic(topicName.trim())
+                            topicName = ""
+                        }
+                    ) {
+                        Text("Add")
+                    }
+                }
+                if (topics.isEmpty()) {
+                    Text("No topics under ${subject.name} yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    topics.forEach { t ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (t.archived) "${t.name} (archived)" else t.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { onToggleTopicArchived(t) }) {
+                                Icon(
+                                    imageVector = if (t.archived) Icons.Default.Unarchive else Icons.Default.Archive,
+                                    contentDescription = if (t.archived) "Restore Topic" else "Archive Topic"
+                                )
+                            }
+                            IconButton(onClick = { onDeleteTopic(t) }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Topic", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
 }
 
 @Composable

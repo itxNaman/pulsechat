@@ -432,3 +432,141 @@ test("OTA releases & app_installations: users read latest_release & register ins
   await assertFails(aliceDb.collection("app_installations").get());
   await assertSucceeds(adminDb.collection("app_installations").get());
 });
+
+test("Studora features: topics, notes & revocable sharing, goals, rooms, and opt-in leaderboard", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const past = new Date(Date.now() - 1000);
+
+  // Topics & Goals (owner-only)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("topics").doc("t1").set({
+      userId: ALICE_UID,
+      subjectId: "sub_math",
+      subjectName: "Math",
+      name: "Integration",
+      archived: false,
+      createdAt: past,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("topics").doc("t1").get());
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("studyGoals").doc("g1").set({
+      userId: ALICE_UID,
+      title: "Daily Focus",
+      kind: "DAILY",
+      targetMinutes: 60,
+      subjectName: "",
+      archived: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  // Goal below 5 minutes rejected by rules
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("studyGoals").doc("g_bad").set({
+      userId: ALICE_UID,
+      title: "Too short",
+      kind: "DAILY",
+      targetMinutes: 2,
+      archived: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Private note & shared snapshot to Bob (Charlie cannot read)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("studyNotes").doc("n1").set({
+      userId: ALICE_UID,
+      title: "Calculus Formulas",
+      body: "Chain rule and u-sub",
+      subjectName: "Math",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("studyNotes").doc("n1").get());
+
+  const shareId = `${ALICE_UID}~n1`;
+  await assertSucceeds(
+    aliceDb.collection("users").doc(BOB_UID).collection("sharedStudyNotes").doc(shareId).set({
+      ownerUid: ALICE_UID,
+      ownerUsername: "alice_w",
+      ownerDisplayName: "Alice",
+      ownerAvatarUrl: "avatar_emerald",
+      recipientUid: BOB_UID,
+      noteId: "n1",
+      title: "Calculus Formulas",
+      body: "Chain rule and u-sub",
+      subjectName: "Math",
+      sharedAt: past,
+    })
+  );
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).collection("sharedStudyNotes").get());
+  await assertFails(charlieDb.collection("users").doc(BOB_UID).collection("sharedStudyNotes").get());
+  // Owner Alice can revoke Bob's copy
+  await assertSucceeds(aliceDb.collection("users").doc(BOB_UID).collection("sharedStudyNotes").doc(shareId).delete());
+
+  // Study Room & presence (invite-only)
+  await assertSucceeds(
+    aliceDb.collection("studyRooms").doc("room_1").set({
+      name: "Night Owls",
+      ownerUid: ALICE_UID,
+      members: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      memberAvatars: {},
+      createdAt: past,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("studyRooms").doc("room_1").collection("presence").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      avatarUrl: "",
+      status: "studying",
+      subjectName: "Physics",
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(bobDb.collection("studyRooms").where("members", "array-contains", BOB_UID).get());
+  await assertSucceeds(
+    bobDb.collection("studyRooms").doc("room_1").collection("presence").where("memberUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(charlieDb.collection("studyRooms").doc("room_1").get());
+
+  // Opt-in Leaderboard fail-closed check
+  await assertSucceeds(
+    aliceDb.collection("studyLeaderboards").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      username: "alice_w",
+      avatarUrl: "",
+      optedIn: false,
+      last7DaysSec: 3600,
+      last30DaysSec: 7200,
+      totalSessionsCount: 4,
+      sharedWith: [ALICE_UID, BOB_UID],
+      updatedAt: past,
+    })
+  );
+  // While optedIn is false, Bob cannot read Alice's leaderboard profile, and filtered list returns 0
+  await assertFails(bobDb.collection("studyLeaderboards").doc(ALICE_UID).get());
+  await assertSucceeds(
+    bobDb.collection("studyLeaderboards").where("optedIn", "==", true).where("sharedWith", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("studyLeaderboards").doc(ALICE_UID).update({
+      optedIn: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(bobDb.collection("studyLeaderboards").doc(ALICE_UID).get());
+  await assertSucceeds(
+    bobDb.collection("studyLeaderboards").where("optedIn", "==", true).where("sharedWith", "array-contains", BOB_UID).get()
+  );
+});
+

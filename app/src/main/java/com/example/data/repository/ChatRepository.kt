@@ -63,6 +63,8 @@ class ChatRepository(private val db: FirebaseFirestore) {
     private val auth = Firebase.auth
     private val profileCache = ConcurrentHashMap<String, UserProfile>()
 
+    internal fun firestoreDb(): FirebaseFirestore = db
+
     fun currentUserId(): String? = auth.currentUser?.uid
 
     private fun requireUserId(): String {
@@ -1606,12 +1608,20 @@ class ChatRepository(private val db: FirebaseFirestore) {
         category: String,
         note: String,
         durationSeconds: Long,
-        friendUids: List<String>
+        friendUids: List<String>,
+        mode: String = "stopwatch",
+        topicName: String = "",
+        chapter: String = "",
+        objective: String = "",
+        startAtMs: Long = 0L,
+        endAtMs: Long = System.currentTimeMillis(),
+        recovered: Boolean = false
     ): Result<Unit> {
         val uid = requireUserId()
         val cleanSubject = subjectName.trim().take(60)
         require(cleanSubject.isNotEmpty()) { "Subject or activity name cannot be blank." }
         val safeDuration = durationSeconds.coerceIn(1L, 86400L)
+        val cleanMode = if (mode in listOf("stopwatch", "countdown", "pomodoro")) mode else "stopwatch"
         val dateKey = todayDateKey()
         val myProfile = profileCache[uid] ?: getUserProfile(uid).getOrNull()
         val sharedList = (friendUids + uid).distinct().take(200)
@@ -1639,8 +1649,15 @@ class ChatRepository(private val db: FirebaseFirestore) {
                     "userId" to uid,
                     "subjectName" to cleanSubject,
                     "category" to category,
+                    "mode" to cleanMode,
+                    "topicName" to topicName.trim().take(100),
+                    "chapter" to chapter.trim().take(100),
+                    "objective" to objective.trim().take(120),
                     "note" to note.trim().take(300),
                     "durationSeconds" to safeDuration,
+                    "startAtMs" to startAtMs,
+                    "endAtMs" to endAtMs,
+                    "recovered" to recovered,
                     "dateKey" to dateKey,
                     "sharedWith" to sharedList,
                     "createdAt" to FieldValue.serverTimestamp()
